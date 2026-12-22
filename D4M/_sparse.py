@@ -1,5 +1,6 @@
 import numpy as np
 import os
+from functools import lru_cache
 from typing import Union, Tuple, Optional
 import graphblas as gb
 import scipy.sparse as scisparse
@@ -29,6 +30,24 @@ else:
 
 
 # Initialization, conversion, and canonicalization methods
+# Whether this version of scipy.sparse remembers that a matrix is canonical when converting it from CSR to COOrdinate
+# format. Matrices for which D4M skips this conversion get the same label, since scipy.sparse treats labeled matrices
+# differently.
+LABELS_CANONICAL = bool(scisparse.coo_array([[1]]).tocsr().tocoo().has_canonical_format)
+
+
+@lru_cache(maxsize=None)
+def _converts_to(char: str) -> str:
+    """Character code of the dtype to which scipy.sparse turns the dtype with character code char along with the format."""
+    return scisparse.coo_array((np.ones(1, dtype=char), ([0], [0])), shape=(1, 1)).tocsr().dtype.char
+
+
+def keeps_dtype(dtype: np.dtype) -> bool:
+    """Check whether scipy.sparse leaves dtype as it is when converting a matrix to CSR format. For example, old versions
+    turn float16 into float32, and np.longdouble into np.float64 on Windows, where numpy considers these two equal."""
+    return dtype.isnative and _converts_to(dtype.char) == dtype.char
+
+
 def init(sparse_like, *args, **kwargs) -> Sparse_Matrix:
     try:
         if selected_splinalg_library == "python-graphblas":
@@ -46,7 +65,8 @@ def from_coo(row: np.ndarray,
              col: np.ndarray,
              val: np.ndarray,
              shape: Optional[Tuple[int, int]] = None,
-             dtype: Optional[Union[np.dtype, type[float], type[int]]] = None
+             dtype: Optional[Union[np.dtype, type[float], type[int]]] = None,
+             canonical: bool = False
              ) \
         -> Sparse_Matrix:
     """
@@ -58,6 +78,8 @@ def from_coo(row: np.ndarray,
         default is None, in which case the appropriate shape is intuited from the row and col parameters
     :param dtype: Optional dtype to initialize the sparse matrix with, default is None, in which case the appropriate
         dtype is intuited from the val parameter
+    :param canonical: Optional boolean promising that the entries are already sorted by row and then by column, without
+        repeated positions, default is False
     :return: sparse_mat: the initialized sparse matrix defined by the COOrdinate format inputs row, col, val
     Notes:
         * row and col are assumed to be of equal size
@@ -72,7 +94,10 @@ def from_coo(row: np.ndarray,
         sparse_mat = gb.Matrix.from_coo(row, col, val, nrows=shape[0], ncols=shape[1], dtype=dtype)
     elif selected_splinalg_library == "scipy.sparse":
         sparse_mat = scisparse.coo_array((val, (row, col)), shape=shape, dtype=dtype)
-        sparse_mat = sparse_mat.tocsr().tocoo()
+        if canonical and keeps_dtype(sparse_mat.dtype):
+            sparse_mat.has_canonical_format = LABELS_CANONICAL
+        else:
+            sparse_mat = sparse_mat.tocsr().tocoo()
     else:
         sparse_mat = None
     return sparse_mat

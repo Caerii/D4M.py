@@ -207,6 +207,11 @@ class Assoc:
                     "Invalid input: row, col, val must have compatible lengths."
                 )
 
+            grouped = util.group_triples(row, col, val, aggregate)
+            if grouped is not None:
+                self._set_grouped_triples(*grouped[:5], prevent_upcasting=prevent_upcasting)
+                return
+
             row, col, val = util.aggregate_triples(row, col, val, aggregate)
 
             null_indices = [
@@ -248,6 +253,50 @@ class Assoc:
                     # If not numerical, self.adj has entries given by indices+1 of self.val
                     val_indices = from_val + np.ones(np.size(from_val))
                     self.adj = _sparse.from_coo(from_row, from_col, val_indices, dtype=int)
+
+    def _set_grouped_triples(
+        self,
+        row: np.ndarray,
+        col: np.ndarray,
+        row_index: np.ndarray,
+        col_index: np.ndarray,
+        val: np.ndarray,
+        prevent_upcasting: bool = False,
+    ) -> None:
+        """Set attributes from the output of util.group_triples, i.e., from sorted unique row and column keys and
+        entries (row[row_index[i]], col[col_index[i]], val[i]) without collisions, sorted by row and then by column."""
+        # The keys of null values still count for the width of string dtypes
+        row, col = (util.trim_strings(keys) if keys.dtype.kind == "U" else keys for keys in (row, col))
+
+        good = util.not_null(val)
+        if not good.all():
+            row, row_index = util.drop_unused(row, row_index[good])
+            col, col_index = util.drop_unused(col, col_index[good])
+            val = val[good]
+
+        if np.size(val) == 0:
+            self.row = np.empty(0)
+            self.col = np.empty(0)
+            self.val = 1.0  # Considered numerical
+            self.adj = _sparse.empty()
+            return
+
+        self.row, self.col = row, col
+        shape = (np.size(row), np.size(col))
+        if val.dtype.kind in "iuf":
+            self.val = 1.0
+            self.adj = _sparse.from_coo(row_index, col_index, val, shape=shape,
+                                        dtype=None if prevent_upcasting else float, canonical=True)
+            return
+
+        self.val, val_index = util.unique_inverse(val)
+        if util.is_numeric(self.val[-1]):
+            self.val = 1.0
+            self.adj = _sparse.from_coo(row_index, col_index, val, shape=shape,
+                                        dtype=None if prevent_upcasting else float, canonical=True)
+        else:
+            # self.adj has entries given by indices+1 of self.val
+            self.adj = _sparse.from_coo(row_index, col_index, val_index + 1, shape=shape, dtype=int, canonical=True)
 
     def is_canonical(self) -> bool:
         """Determine if self is in canonical form. I.e.:

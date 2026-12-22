@@ -543,6 +543,239 @@ def np_sorted(arr: np.ndarray) -> bool:
     return np.all(arr[:-1] <= arr[1:])
 
 
+# Vectorized grouping of keys. Integers and strings are mapped to integer codes which sort in the same order, so that
+# finding unique keys and colliding triples does not need Python loops or comparisons of strings.
+
+_MAX_CODE = 2 ** 62  # Codes and combinations of codes stay below this to fit into an int64
+
+
+def is_plain(array: Any, kinds: str) -> bool:
+    """Check if array is a one-dimensional numpy array in native byte order whose dtype is of one of the given kinds."""
+    return (
+        isinstance(array, np.ndarray)
+        and array.ndim == 1
+        and array.dtype.kind in kinds
+        and array.dtype.isnative
+    )
+
+
+def has_ambiguous_floats(array: np.ndarray) -> bool:
+    """Check for NaN, which is not equal to itself, and -0.0, which is equal to but distinguishable from 0.0."""
+    if array.dtype.kind != "f" or len(array) == 0:
+        return False
+    return bool(np.isnan(array.min()) or np.any(np.signbit(array[array == 0])))
+
+
+def _characters(array: np.ndarray) -> np.ndarray:
+    """View array of strings as two-dimensional array of code points (one column per string, padded with zeros)."""
+    width = array.dtype.itemsize // 4
+    return np.ascontiguousarray(array).view(np.uint32).reshape(len(array), width).T
+
+
+def trim_strings(array: np.ndarray) -> np.ndarray:
+    """Reduce the width of the dtype of a nonempty array of strings to what its longest string needs."""
+    characters = _characters(array)
+    width = len(characters)
+    while width > 1 and not characters[width - 1].any():
+        width -= 1
+    return array.astype("U" + str(width), copy=False)
+
+
+def _sort_codes(codes: np.ndarray, span: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Return the stable sorting permutation of codes, which are integers in range(span), and the sorted codes."""
+    size = len(codes)
+    shift = size.bit_length()
+    if span << shift <= _MAX_CODE:
+        # Sorting plain integers is several times faster than finding a permutation, so attach the positions
+        packed = (codes << shift) | np.arange(size)
+        packed.sort()
+        return packed & ((1 << shift) - 1), packed >> shift
+    order = np.argsort(codes, kind="stable")
+    return order, codes[order]
+
+
+def _compress_codes(codes: np.ndarray, span: int) -> Tuple[np.ndarray, np.ndarray]:
+    """For integers codes in range(span), return the positions of representatives of the sorted unique codes and for
+    each code its index among the unique codes. The indices are int64, so that callers can multiply them; the default
+    integer has only 32 bits with numpy 1.x on Windows."""
+    size = len(codes)
+    if span <= 4 * size + 1024:
+        # Few possible codes: look them up in a table instead of sorting
+        representatives = np.full(span, -1, dtype=np.int64)
+        representatives[codes] = np.arange(size)
+        present = representatives >= 0
+        return representatives[present], (np.cumsum(present, dtype=np.int64) - 1)[codes]
+    order, ordered = _sort_codes(codes, span)
+    starts = np.ones(size, dtype=bool)
+    starts[1:] = ordered[1:] != ordered[:-1]
+    inverse = np.empty(size, dtype=np.int64)
+    inverse[order] = np.cumsum(starts) - 1
+    return order[starts], inverse
+
+
+def _encode_strings(array: np.ndarray) -> Tuple[np.ndarray, int]:
+    """Map nonempty array of strings to integers in range(span) that compare in the same way; return them and span."""
+    characters = _characters(array).copy()  # Makes characters at the same position adjacent in memory
+    lowest, highest = characters.min(axis=1).tolist(), characters.max(axis=1).tolist()
+    codes, span = np.zeros(len(array), dtype=np.int64), 1
+    limit = _MAX_CODE >> len(array).bit_length()  # Leaves room for the positions in _sort_codes
+    for index, (low, high) in enumerate(zip(lowest, highest)):
+        if low == high:
+            continue
+        choices = high - low + 1
+        if span * choices > limit:
+            representatives, codes = _compress_codes(codes, span)
+            span = len(representatives)
+            if span == len(array):
+                break  # All strings already differ, so the remaining characters do not matter
+        codes *= choices
+        codes += characters[index]
+        codes -= low
+        span *= choices
+    return codes, span
+
+
+def unique_inverse(array: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Same as np.unique(array, return_inverse=True), but faster for arrays of strings or integers."""
+    if len(array) > 0 and is_plain(array, "U"):
+        codes, span = _encode_strings(array)
+    elif len(array) > 0 and is_plain(array, "iu"):
+        low, high = int(array.min()), int(array.max())
+        span = high - low + 1
+        if high > np.iinfo(np.int64).max or span > _MAX_CODE:
+            return np.unique(array, return_inverse=True)
+        codes = array.astype(np.int64) - low
+    else:
+        return np.unique(array, return_inverse=True)
+    representatives, inverse = _compress_codes(codes, span)
+    return array[representatives], inverse
+
+
+def not_null(values: np.ndarray) -> np.ndarray:
+    """Return Boolean array indicating which values are not null, i.e., none of 0, '' and None."""
+    if is_plain(values, "iuf"):
+        return values != 0
+    if is_plain(values, "U"):
+        return values != ""
+    return np.array([value not in {"", 0, None} for value in values], dtype=bool)
+
+
+def _combine_collisions(
+    val: np.ndarray, order: np.ndarray, starts: np.ndarray, func: Callable[[KeyVal, KeyVal], KeyVal]
+) -> np.ndarray:
+    """Combine values of colliding triples from left to right.
+    Inputs:
+        val = numpy array of numbers or strings
+        order = permutation that puts colliding triples next to each other, but otherwise keeps their order
+        starts = positions in order at which a new group of colliding triples begins
+        func = collision function
+    Output:
+        numpy array with the combined value of each group
+    """
+    numerical = val.dtype.kind != "U"
+    if len(starts) == len(order) or func is first:
+        combined = val[order[starts]]
+        return combined if numerical else trim_strings(combined)
+    if func is last:
+        combined = val[order[np.append(starts[1:], len(order)) - 1]]
+        return combined if numerical else trim_strings(combined)
+
+    if func is min or func is max:
+        ufunc = np.minimum if func is min else np.maximum
+        if not numerical:
+            val_unique, val_index = unique_inverse(val)
+            return trim_strings(val_unique[ufunc.reduceat(val_index[order], starts)])
+        if not has_ambiguous_floats(val):
+            return ufunc.reduceat(val[order], starts)
+
+    # Position of the group of each triple, and the triples which are not the first of their group
+    is_start = np.zeros(len(order), dtype=bool)
+    is_start[starts] = True
+    later = np.flatnonzero(~is_start)
+    group = (np.cumsum(is_start) - 1)[later]
+    later = order[later]
+    combined = val[order[starts]]
+
+    if numerical and (func is add or (func is times and val.dtype.kind == "f")):
+        if val.dtype.kind == "f":
+            fits = True
+        else:
+            largest = max(-int(val.min()), int(val.max()))
+            fits = largest * len(val) <= np.iinfo(val.dtype).max
+        if fits:
+            # Unlike reduceat, ufunc.at works strictly from left to right, so rounding does not change
+            totals = combined.copy()
+            with np.errstate(all="ignore"):
+                (np.add if func is add else np.multiply).at(totals, group, val[later])
+            if val.dtype.kind != "f" or np.all(np.isfinite(totals)):
+                return totals
+
+    if not numerical and func is add:
+        turn = np.flatnonzero(~is_start) - starts[group]  # 1 for the second triple of a group, 2 for the third, ...
+        turns = int(turn.max())
+        if turns < 8:
+            totals = combined.astype("U" + str((turns + 1) * (val.dtype.itemsize // 4)))
+            for current in range(1, turns + 1):
+                chosen = turn == current
+                totals[group[chosen]] = np.char.add(totals[group[chosen]], val[later[chosen]])
+            return trim_strings(totals)
+
+    # Any other function (or numbers that overflow) one by one, in order of appearance
+    totals = dict()
+    appearance = np.argsort(later)
+    for group_index, index in zip(group[appearance].tolist(), later[appearance].tolist()):
+        if group_index not in totals:
+            totals[group_index] = combined[group_index]
+        totals[group_index] = func(totals[group_index], val[index])
+    if all(type(total) is val.dtype.type for total in totals.values()) and numerical:
+        combined[list(totals.keys())] = list(totals.values())
+        return combined
+    combined = list(combined)
+    for group_index, total in totals.items():
+        combined[group_index] = total
+    return np.array(combined)
+
+
+def group_triples(
+    row: np.ndarray,
+    col: np.ndarray,
+    val: np.ndarray,
+    func: Callable[[KeyVal, KeyVal], KeyVal],
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Aggregate triples as aggregate_triples does, but return them sorted and with indices in place of the keys.
+    Output:
+        row_unique, col_unique = sorted arrays of the unique row and column keys
+        row_index, col_index = indices into row_unique and col_unique, sorted by row and then by column, unique as pairs
+        new_val = value of each of these pairs
+        first_index = position in row, col, val at which each of these pairs first appears
+        or None if the triples are not suited for this (e.g., because of NaN or object keys)
+    """
+    if not (
+        is_plain(row, "iufU") and is_plain(col, "iufU") and is_plain(val, "iufU")
+        and 0 < len(row) == len(col) == len(val)
+        and not has_ambiguous_floats(row) and not has_ambiguous_floats(col)
+    ):
+        return None
+
+    row_unique, row_index = unique_inverse(row)
+    col_unique, col_index = unique_inverse(col)
+    span = len(row_unique) * len(col_unique)
+    order, pairs = _sort_codes(row_index.astype(np.int64) * len(col_unique) + col_index, span)
+    starts = np.append(0, np.flatnonzero(pairs[1:] != pairs[:-1]) + 1)
+    new_val = _combine_collisions(val, order, starts, func)
+    first_index = order[starts]
+    return row_unique, col_unique, row_index[first_index], col_index[first_index], new_val, first_index
+
+
+def drop_unused(keys: np.ndarray, index: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Remove the keys which do not occur in index, and update index accordingly."""
+    used = np.zeros(len(keys), dtype=bool)
+    used[index] = True
+    if used.all():
+        return keys, index
+    return keys[used], (np.cumsum(used) - 1)[index]
+
+
 def aggregate_triples(
     row: Sequence,
     col: Sequence,
@@ -569,6 +802,16 @@ def aggregate_triples(
             = ['a', 'b'], ['A', 'B'], [0, 3]
         (where lists are stand-ins for the corresponding numpy arrays)
     """
+    grouped = group_triples(row, col, val, func)
+    if grouped is not None:
+        *_, new_val, first_index = grouped
+        appearance = np.argsort(first_index)
+        new_row, new_col = (
+            trim_strings(keys) if keys.dtype.kind == "U" else keys
+            for keys in (row[first_index[appearance]], col[first_index[appearance]])
+        )
+        return new_row, new_col, new_val[appearance]
+
     aggregate_dict = dict()
     for index in range(len(row)):
         if (row[index], col[index]) not in aggregate_dict:

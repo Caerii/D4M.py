@@ -2964,3 +2964,33 @@ def test_num_to_str(assoc1, assoc2, labels_only, values_only):
 # TODO?: def test_readcsvtotriples
 # TODO?: def test_readcsv
 # TODO?: def test_writecsv
+
+
+# Cases in which faster code once gave other results
+
+needs_scipy = pytest.mark.skipif(
+    D4M._sparse.selected_splinalg_library != "scipy.sparse", reason="Relies on methods of SciPy matrices"
+)
+
+
+def test_build_with_more_than_2_to_the_31_positions():
+    # Positions row * 60000 + column do not fit into 32 bits, the default integer of numpy 1.x on Windows
+    keys = np.arange(60000)
+    A = D4M.assoc.Assoc(np.r_[keys, keys], np.r_[keys, keys[::-1]], 1.0, aggregate="add")
+    assert A.nnz() == 120000
+    assert A.size() == (60000, 60000)
+    assert D4M._sparse.get_data(A.adj).sum() == 120000
+
+
+@needs_scipy
+@pytest.mark.parametrize("dtype", [np.float64, np.float16, np.longdouble, np.int32, np.intc, np.uint8])
+def test_prevent_upcasting_dtype(dtype):
+    """The dtype is that of a matrix converted by SciPy, even if D4M can skip the conversion."""
+    values = np.array([1.5, 2.5], dtype=dtype)
+    try:
+        exp_dtype = sp.coo_array((values, ([0, 1], [0, 1])), shape=(2, 2)).tocsr().dtype
+    except ValueError:
+        pytest.skip("This version of SciPy does not support " + str(np.dtype(dtype)))
+    A = D4M.assoc.Assoc(["a", "b"], ["x", "y"], values, prevent_upcasting=True)
+    assert A.adj.dtype.char == exp_dtype.char
+    assert np.array_equal(A.adj.toarray(), np.diag(values).astype(exp_dtype))
