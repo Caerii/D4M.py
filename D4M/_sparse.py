@@ -432,6 +432,14 @@ def transpose(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
     return sparse_mat_t
 
 
+def in_order(row: np.ndarray, col: np.ndarray) -> bool:
+    """Check whether positions are sorted by row and then by column, without repetitions."""
+    if len(row) > 1000 and not in_order(row[:1000], col[:1000]):
+        return False  # Usually saves looking at all of them
+    later_col = (row[1:] == row[:-1]) & (col[1:] > col[:-1])
+    return bool(np.all((row[1:] > row[:-1]) | later_col))
+
+
 def coo_canonicalize(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
         # no notion of 'canonical' in python-graphblas, so do nothing

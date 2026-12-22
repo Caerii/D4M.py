@@ -768,12 +768,21 @@ def group_triples(
 
 
 def drop_unused(keys: np.ndarray, index: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """Remove the keys which do not occur in index, and update index accordingly."""
+    """Return a copy of keys without those which do not occur in index, and index updated accordingly."""
     used = np.zeros(len(keys), dtype=bool)
     used[index] = True
     if used.all():
-        return keys, index
+        return keys.copy(), index
     return keys[used], (np.cumsum(used) - 1)[index]
+
+
+def strictly_sorted(array: np.ndarray) -> bool:
+    """Check if array is a numpy array of numbers or strings which is sorted and does not contain duplicates (or NaN)."""
+    return (
+        is_plain(array, "iufU")
+        and bool(np.all(array[:-1] < array[1:]))
+        and not (array.dtype.kind == "f" and np.isnan(array[-1:]).any())
+    )
 
 
 def aggregate_triples(

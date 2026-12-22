@@ -23,6 +23,103 @@ ArrayLike = Union[KeyVal, Sequence[KeyVal], np.ndarray]
 Selectable = Union[ArrayLike, slice, Callable]
 
 
+# Comparison functions behind ==, !=, <, >, <= and >= for associative arrays
+
+def KeyVal_eq(value_1, value_2):
+    if isinstance(value_1, str) and isinstance(value_2, str):
+        return value_1 == value_2
+    elif util.is_numeric(value_1) and util.is_numeric(value_2):
+        return np.isclose(value_1, value_2)
+    elif not (
+        issubclass(type(value_1), type(value_2))
+        or issubclass(type(value_2), type(value_1))
+    ):
+        return False
+    else:
+        raise TypeError
+
+
+def KeyVal_ne(value_1, value_2):
+    if isinstance(value_1, str) and isinstance(value_2, str):
+        return value_1 != value_2
+    elif util.is_numeric(value_1) and util.is_numeric(value_2):
+        return not np.isclose(value_1, value_2)
+    elif not (
+        issubclass(type(value_1), type(value_2))
+        or issubclass(type(value_2), type(value_1))
+    ):
+        return True
+    else:
+        raise TypeError
+
+
+def KeyVal_lt(value_1, value_2):
+    if isinstance(value_1, str) and isinstance(value_2, str):
+        return value_1 < value_2
+    elif util.is_numeric(value_1) and util.is_numeric(value_2):
+        return not np.isclose(value_1, value_2) and value_1 < value_2
+    elif not (
+        issubclass(type(value_1), type(value_2))
+        or issubclass(type(value_2), type(value_1))
+    ):
+        return False
+    else:
+        raise TypeError
+
+
+def KeyVal_gt(value_1, value_2):
+    if isinstance(value_1, str) and isinstance(value_2, str):
+        return value_1 > value_2
+    elif util.is_numeric(value_1) and util.is_numeric(value_2):
+        return not np.isclose(value_1, value_2) and value_1 > value_2
+    elif not (
+        issubclass(type(value_1), type(value_2))
+        or issubclass(type(value_2), type(value_1))
+    ):
+        return False
+    else:
+        raise TypeError
+
+
+def KeyVal_le(value_1, value_2):
+    if isinstance(value_1, str) and isinstance(value_2, str):
+        return value_1 <= value_2
+    elif util.is_numeric(value_1) and util.is_numeric(value_2):
+        return np.isclose(value_1, value_2) or value_1 <= value_2
+    elif not (
+        issubclass(type(value_1), type(value_2))
+        or issubclass(type(value_2), type(value_1))
+    ):
+        return False
+    else:
+        raise TypeError
+
+
+def KeyVal_ge(value_1, value_2):
+    if isinstance(value_1, str) and isinstance(value_2, str):
+        return value_1 >= value_2
+    elif util.is_numeric(value_1) and util.is_numeric(value_2):
+        return np.isclose(value_1, value_2) or value_1 >= value_2
+    elif not (
+        issubclass(type(value_1), type(value_2))
+        or issubclass(type(value_2), type(value_1))
+    ):
+        return False
+    else:
+        raise TypeError
+
+
+# The same comparisons between a whole array of numbers (first argument) and a single number (second argument)
+_number_comparisons = [
+    (KeyVal_eq, lambda values, other: np.isclose(values, other)),
+    (KeyVal_ne, lambda values, other: ~np.isclose(values, other)),
+    (KeyVal_lt, lambda values, other: ~np.isclose(values, other) & (values < other)),
+    (KeyVal_gt, lambda values, other: ~np.isclose(values, other) & (values > other)),
+    (KeyVal_le, lambda values, other: np.isclose(values, other) | (values <= other)),
+    (KeyVal_ge, lambda values, other: np.isclose(values, other) | (values >= other)),
+]
+
+
 # Main class and methods
 
 # noinspection PyPep8Naming
@@ -2095,6 +2192,39 @@ class Assoc:
 
         return Assoc(catval_row, catval_col, catvals)
 
+    def _compare_with_value(self, other: KeyVal, sort_key: Callable[[KeyVal, KeyVal], bool]) -> Optional["Assoc"]:
+        """Same as self.compare(other, sort_key), but comparing all entries at once. Returns None if that is not possible,
+        i.e., unless sort_key is one of the functions KeyVal_*, and self and other are both strings or both numbers."""
+        compare_numbers = next((array_key for key, array_key in _number_comparisons if key is sort_key), None)
+        if compare_numbers is None or is_empty_assoc(self):
+            return None
+        if not (util.strictly_sorted(self.row) and util.strictly_sorted(self.col)):
+            return None
+
+        adj_row, adj_col, adj_data = _sparse.get_coo_params(self.adj)
+        if _sparse.selected_splinalg_library == "scipy.sparse" and not _sparse.in_order(adj_row, adj_col):
+            return None
+        if isinstance(self.val, float):
+            # With other dtypes, precision and warnings may depend on whether numpy compares single numbers or arrays
+            if type(other) not in (int, float, np.float64, np.int64) or adj_data.dtype not in (float, np.int64, np.int32):
+                return None
+            if isinstance(other, int) and abs(other) >= 2 ** 53:
+                return None
+            chosen = compare_numbers(adj_data, other)
+        else:
+            if not isinstance(other, str) or self.val.dtype.kind != "U":
+                return None
+            # Every string occurs only once in self.val, so there is no need to compare each entry
+            chosen = np.array([sort_key(value, other) for value in self.val.tolist()], dtype=bool)
+            chosen = chosen[adj_data - 1]
+
+        compared = Assoc([], [], [])
+        if chosen.any():
+            row, row_index = util.drop_unused(self.row, adj_row[chosen])
+            col, col_index = util.drop_unused(self.col, adj_col[chosen])
+            compared._set_grouped_triples(row, col, row_index, col_index, np.ones(len(row_index)))
+        return compared
+
     def compare(
         self,
         other: Union["Assoc", KeyVal],
@@ -2136,6 +2266,11 @@ class Assoc:
 
         inverse = False if include_inverse else inverse
         include_inverse = False if inverse else include_inverse
+
+        if not inverse and not include_inverse and not isinstance(other, Assoc):
+            compared = self._compare_with_value(other, sort_key)
+            if compared is not None:
+                return compared
 
         self_dict = self.to_dict2()
         self_keys = set(self_dict.keys())
@@ -2223,19 +2358,6 @@ class Assoc:
             - Only compares values corresponding to keys explicitly stored in self or other.
         """
 
-        def KeyVal_eq(value_1, value_2):
-            if isinstance(value_1, str) and isinstance(value_2, str):
-                return value_1 == value_2
-            elif util.is_numeric(value_1) and util.is_numeric(value_2):
-                return np.isclose(value_1, value_2)
-            elif not (
-                issubclass(type(value_1), type(value_2))
-                or issubclass(type(value_2), type(value_1))
-            ):
-                return False
-            else:
-                raise TypeError
-
         return self.compare(other, sort_key=KeyVal_eq)
 
     def __ne__(self, other: Union["Assoc", KeyVal]) -> "Assoc":
@@ -2256,19 +2378,6 @@ class Assoc:
         Warnings:
             - Only compares values corresponding to keys explicitly stored in self or other.
         """
-
-        def KeyVal_ne(value_1, value_2):
-            if isinstance(value_1, str) and isinstance(value_2, str):
-                return value_1 != value_2
-            elif util.is_numeric(value_1) and util.is_numeric(value_2):
-                return not np.isclose(value_1, value_2)
-            elif not (
-                issubclass(type(value_1), type(value_2))
-                or issubclass(type(value_2), type(value_1))
-            ):
-                return True
-            else:
-                raise TypeError
 
         return self.compare(other, sort_key=KeyVal_ne)
 
@@ -2291,19 +2400,6 @@ class Assoc:
             - Only compares values corresponding to keys explicitly stored in self or other.
         """
 
-        def KeyVal_lt(value_1, value_2):
-            if isinstance(value_1, str) and isinstance(value_2, str):
-                return value_1 < value_2
-            elif util.is_numeric(value_1) and util.is_numeric(value_2):
-                return not np.isclose(value_1, value_2) and value_1 < value_2
-            elif not (
-                issubclass(type(value_1), type(value_2))
-                or issubclass(type(value_2), type(value_1))
-            ):
-                return False
-            else:
-                raise TypeError
-
         return self.compare(other, sort_key=KeyVal_lt)
 
     def __gt__(self, other: Union["Assoc", KeyVal]) -> "Assoc":
@@ -2324,19 +2420,6 @@ class Assoc:
         Warnings:
             - Only compares values corresponding to keys explicitly stored in self or other.
         """
-
-        def KeyVal_gt(value_1, value_2):
-            if isinstance(value_1, str) and isinstance(value_2, str):
-                return value_1 > value_2
-            elif util.is_numeric(value_1) and util.is_numeric(value_2):
-                return not np.isclose(value_1, value_2) and value_1 > value_2
-            elif not (
-                issubclass(type(value_1), type(value_2))
-                or issubclass(type(value_2), type(value_1))
-            ):
-                return False
-            else:
-                raise TypeError
 
         return self.compare(other, sort_key=KeyVal_gt)
 
@@ -2359,19 +2442,6 @@ class Assoc:
             - Only compares values corresponding to keys explicitly stored in self or other.
         """
 
-        def KeyVal_le(value_1, value_2):
-            if isinstance(value_1, str) and isinstance(value_2, str):
-                return value_1 <= value_2
-            elif util.is_numeric(value_1) and util.is_numeric(value_2):
-                return np.isclose(value_1, value_2) or value_1 <= value_2
-            elif not (
-                issubclass(type(value_1), type(value_2))
-                or issubclass(type(value_2), type(value_1))
-            ):
-                return False
-            else:
-                raise TypeError
-
         return self.compare(other, sort_key=KeyVal_le)
 
     def __ge__(self, other: Union["Assoc", KeyVal]) -> "Assoc":
@@ -2392,19 +2462,6 @@ class Assoc:
         Warnings:
             - Only compares values corresponding to keys explicitly stored in self or other.
         """
-
-        def KeyVal_ge(value_1, value_2):
-            if isinstance(value_1, str) and isinstance(value_2, str):
-                return value_1 >= value_2
-            elif util.is_numeric(value_1) and util.is_numeric(value_2):
-                return np.isclose(value_1, value_2) or value_1 >= value_2
-            elif not (
-                issubclass(type(value_1), type(value_2))
-                or issubclass(type(value_2), type(value_1))
-            ):
-                return False
-            else:
-                raise TypeError
 
         return self.compare(other, sort_key=KeyVal_ge)
 
