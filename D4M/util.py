@@ -40,6 +40,34 @@ def is_numeric(object_: Any) -> bool:
     return isinstance(object_, Number)
 
 
+def _merge_sorted(
+    array_1: np.ndarray, array_2: np.ndarray
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Merge two sorted numpy arrays without duplicates, both of strings or both of the same type of numbers.
+    Output:
+        entries = sorted array of all entries of array_1 and array_2, those of array_1 first if they are equal
+        order = indices of these entries in array_1 followed by array_2
+        starts = Boolean array indicating the entries which differ from the one before them
+        or None if array_1 and array_2 are not of this form
+    """
+    if not (
+        isinstance(array_1, np.ndarray)
+        and isinstance(array_2, np.ndarray)
+        and len(array_1) > 0
+        and len(array_2) > 0
+        and (array_1.dtype == array_2.dtype or array_1.dtype.kind == array_2.dtype.kind == "U")
+        and strictly_sorted(array_1)
+        and strictly_sorted(array_2)
+    ):
+        return None
+    entries = np.concatenate((array_1, array_2))
+    order = np.argsort(entries, kind="stable")  # Takes linear time for two sorted runs
+    entries = entries[order]
+    starts = np.ones(len(entries), dtype=bool)
+    starts[1:] = entries[1:] != entries[:-1]
+    return entries, order, starts
+
+
 def sorted_union(
     array_1: np.ndarray, array_2: np.ndarray, return_index: bool = False
 ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
@@ -60,6 +88,19 @@ def sorted_union(
         sorted_union(np.array([0,1,4,6]), np.array([0,4,7]))
             = np.array([0,1,4,6,7])
     """
+    merged = _merge_sorted(array_1, array_2)
+    if merged is not None:
+        entries, order, starts = merged
+        union = entries[starts]
+        if union.dtype.kind == "U":
+            union = trim_strings(union)
+        if return_index:
+            index_map = np.empty(len(order), dtype=int)
+            index_map[order] = np.cumsum(starts) - 1
+            return union, index_map[: len(array_1)], index_map[len(array_1):]
+        else:
+            return union
+
     union = list()
     index_map_1, index_map_2 = list(), list()
     index_1, index_2 = 0, 0
@@ -145,34 +186,46 @@ def sorted_intersect(
         return_index_1 = True
         return_index_2 = True
 
-    intersect = list()
-    index_map_1, index_map_2 = list(), list()
-    index_1, index_2 = 0, 0
+    merged = _merge_sorted(array_1, array_2)
+    if merged is not None:
+        entries, order, starts = merged
+        # An entry of array_2 which does not start a new value follows the equal entry of array_1
+        second = np.flatnonzero(~starts)
+        # select_items only takes arrays of dtype int for indices
+        index_map_1, index_map_2 = order[second - 1].astype(int), (order[second] - len(array_1)).astype(int)
+        intersect = array_1[index_map_1]
+        if len(intersect) == 0:
+            intersect, index_map_1, index_map_2 = np.empty(0), np.empty(0), np.empty(0)
+        elif intersect.dtype.kind == "U":
+            intersect = trim_strings(intersect)
+    else:
+        intersect = list()
+        index_map_1, index_map_2 = list(), list()
+        index_1, index_2 = 0, 0
 
-    size_1, size_2 = len(array_1), len(array_2)
+        size_1, size_2 = len(array_1), len(array_2)
 
-    while index_1 < size_1 and index_2 < size_2:
-        if array_1[index_1] == array_2[index_2]:
-            if return_index_1:
+        while index_1 < size_1 and index_2 < size_2:
+            if array_1[index_1] == array_2[index_2]:
                 index_map_1.append(index_1)
-            if return_index_2:
                 index_map_2.append(index_2)
-            intersect.append(array_1[index_1])
-            index_1 += 1
-            index_2 += 1
-        elif array_1[index_1] < array_2[index_2]:
-            index_1 += 1
-        else:
-            index_2 += 1
+                intersect.append(array_1[index_1])
+                index_1 += 1
+                index_2 += 1
+            elif array_1[index_1] < array_2[index_2]:
+                index_1 += 1
+            else:
+                index_2 += 1
 
-    intersect = np.array(intersect)
+        intersect = np.array(intersect)
+        index_map_1, index_map_2 = np.array(index_map_1), np.array(index_map_2)
 
     if return_index:
-        return intersect, np.array(index_map_1), np.array(index_map_2)
+        return intersect, index_map_1, index_map_2
     elif return_index_1:
-        return intersect, np.array(index_map_1)
+        return intersect, index_map_1
     elif return_index_2:
-        return intersect, np.array(index_map_2)
+        return intersect, index_map_2
     else:
         return intersect
 
