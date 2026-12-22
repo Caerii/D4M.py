@@ -645,24 +645,16 @@ class Assoc:
         else:
             assert isinstance(self.val, np.ndarray)
             used_values = set([self.val[datum - 1] for datum in _sparse.get_data(self.adj)])
-            print("used_values={}".format(used_values))
             unused_indices = [
                 index
                 for index in range(len(self.val))
                 if self.val[index] not in used_values
             ]
-            print("unused_indices={}".format(unused_indices))
-            print("self_adj_data_pre_update={}".format(_sparse.get_data(self.adj)))
             updated_val_indices = util.update_indices(
                 _sparse.get_data(self.adj), unused_indices, len(self.val), offset=1
             )
-            print("updated_val_indices={}".format(updated_val_indices))
-            print("self.adj before update=" + str(self.adj))
             self.adj = _sparse.update_data(self.adj, updated_val_indices)
-            print("self.adj after update=" + str(self.adj))
-            print("self.val before update=" + str(self.val))
             self.val = np.delete(self.val, unused_indices)
-            print("self.val after update=" + str(self.val))
 
             # If self.val is now empty, make associative array empty
             if np.size(self.val) == 0:
@@ -1089,9 +1081,7 @@ class Assoc:
         )
 
         self_adj_sub = _sparse.getitem_rows(self.adj, row_index_map)
-        print("self_adj_sub row first:{}".format(self_adj_sub))
         self_adj_sub = _sparse.getitem_cols(self_adj_sub, col_index_map)
-        print("self_adj_sub column second:{}".format(self_adj_sub))
         self_adj_sub = _sparse.coo_canonicalize(self_adj_sub)
         subarray = Assoc(
             np.array(new_row),
@@ -1100,11 +1090,8 @@ class Assoc:
             self_adj_sub,
             aggregate="unique",
         )
-        print(subarray)
         subarray = subarray.condense()
-        print(subarray)
         subarray = subarray.deepcondense()
-        print(subarray)
         return subarray
 
     def size(self) -> Tuple[int, int]:
