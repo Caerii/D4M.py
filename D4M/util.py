@@ -328,10 +328,22 @@ def select_items(
         else:
             # Assume that the elements of selection are actual elements of keys; take intersection
             selection = np.unique(selection)
-            clean_selection, selection_map, keys_index_map = np.intersect1d(
-                selection, keys, assume_unique=True, return_indices=True
-            )
-            index_map = keys_index_map
+            if (
+                len(keys) > 0
+                and (keys.dtype == selection.dtype or keys.dtype.kind == selection.dtype.kind == "U")
+                and strictly_sorted(keys)
+            ):
+                # Look up each element of selection instead of sorting all keys once more
+                index_map = np.searchsorted(keys, selection)
+                index_map[index_map == len(keys)] = 0  # Beyond the last key, thus not equal to the first
+                present = keys[index_map] == selection
+                index_map = index_map[present]
+                clean_selection = selection[present].astype(np.result_type(selection, keys))
+            else:
+                clean_selection, selection_map, keys_index_map = np.intersect1d(
+                    selection, keys, assume_unique=True, return_indices=True
+                )
+                index_map = keys_index_map
 
     if return_indices:
         return clean_selection, index_map
@@ -364,6 +376,12 @@ def contains(substrings: StrList) -> Callable[[StrList], List[int]]:
             return function_name, currying_parameter
 
         string_list = sanitize(string_list)
+        if is_plain(string_list, "U") and is_plain(substrings, "U"):
+            found = np.zeros(len(string_list), dtype=bool)
+            for substring in substrings:
+                found |= np.char.find(string_list, substring) >= 0
+            return np.flatnonzero(found).tolist()
+
         good_string_list = list()
         for index in range(len(string_list)):
             item = str(string_list[index])
@@ -403,6 +421,12 @@ def startswith(prefixes: StrList) -> Callable[[StrList], List[int]]:
             return function_name, currying_parameter
         else:
             string_list = sanitize(string_list)
+            if is_plain(string_list, "U") and is_plain(prefixes, "U"):
+                found = np.zeros(len(string_list), dtype=bool)
+                for prefix in prefixes:
+                    found |= np.char.startswith(string_list, prefix)
+                return np.flatnonzero(found).tolist()
+
             good_string_list = list()
 
             for index in range(len(string_list)):
