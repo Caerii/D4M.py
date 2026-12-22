@@ -344,18 +344,17 @@ def matmul(sparse_mat_A: Sparse_Matrix,
     if selected_splinalg_library == "python-graphblas":
         sparse_mat_out = sparse_mat_A @ sparse_mat_B
     elif selected_splinalg_library == "scipy.sparse":
-        # ideal format for matrix arithmetic is csr @ csc, so check if already
-        # in csr format and otherwise make a copy in that format
+        # scipy.sparse multiplies csr @ csr (and would convert a csc factor)
         if sparse_mat_A.format == "csr":
             sparse_mat_Acsr = sparse_mat_A
         else:
             sparse_mat_Acsr = sparse_mat_A.tocsr()
-        if sparse_mat_B.format == "csc":
-            sparse_mat_Bcsc = sparse_mat_B
+        if sparse_mat_B.format == "csc" or (sparse_mat_B.format == "coo" and not is_mislabeled(sparse_mat_B)):
+            sparse_mat_Bcsr = sparse_mat_B.tocsr()
         else:
-            sparse_mat_Bcsc = sparse_mat_B.tocsc()
+            sparse_mat_Bcsr = sparse_mat_B.tocsc().tocsr()  # sorts the indices
 
-        sparse_mat_outcsr = sparse_mat_Acsr @ sparse_mat_Bcsc  # csr @ csc -> csr
+        sparse_mat_outcsr = sparse_mat_Acsr @ sparse_mat_Bcsr
         if convert_to_coo:
             sparse_mat_out = sparse_mat_outcsr.tocoo()
         else:
@@ -440,6 +439,33 @@ def in_order(row: np.ndarray, col: np.ndarray) -> bool:
     return bool(np.all((row[1:] > row[:-1]) | later_col))
 
 
+def is_canonical(sparse_mat: Sparse_Matrix) -> bool:
+    """
+    Check whether converting a scipy.sparse matrix to CSR format and back to COOrdinate format would not change it.
+    Notes:
+        * This does not rely on the attribute has_canonical_format, since scipy.sparse does not update it when the
+            arrays row and col are changed or replaced
+        * Converting the format may also convert the dtype
+    """
+    return (
+        selected_splinalg_library == "scipy.sparse"
+        and sparse_mat.format == "coo"
+        and keeps_dtype(sparse_mat.dtype)
+        and in_order(sparse_mat.row, sparse_mat.col)
+    )
+
+
+def is_mislabeled(sparse_mat: Sparse_Matrix) -> bool:
+    """Check whether a matrix in COOrdinate format claims to be canonical but is not; scipy.sparse then neither sorts
+    its entries nor sums repeated ones when converting it."""
+    return (
+        selected_splinalg_library == "scipy.sparse"
+        and sparse_mat.format == "coo"
+        and bool(sparse_mat.has_canonical_format)
+        and not is_canonical(sparse_mat)
+    )
+
+
 def coo_canonicalize(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
         # no notion of 'canonical' in python-graphblas, so do nothing
@@ -448,7 +474,11 @@ def coo_canonicalize(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Ma
         else:
             sparse_mat_can = sparse_mat
     elif selected_splinalg_library == "scipy.sparse":
-        sparse_mat_can = sparse_mat.tocsr(copy=copy).tocoo()
+        if is_canonical(sparse_mat):
+            sparse_mat_can = sparse_mat.copy()
+            sparse_mat_can.has_canonical_format = LABELS_CANONICAL
+        else:
+            sparse_mat_can = sparse_mat.tocsr(copy=copy).tocoo()
     else:
         sparse_mat_can = empty()
     return sparse_mat_can
@@ -598,6 +628,119 @@ def getitem_cols(sparse_mat: Sparse_Matrix, sub_col: Union[list, np.array]) -> S
     else:
         sparse_mat_sub = empty()
     return sparse_mat_sub
+
+
+def extract(sparse_mat: Sparse_Matrix, sub_row: Union[list, np.array], sub_col: Union[list, np.array]) -> Sparse_Matrix:
+    """
+    Select rows and columns by their indices; same as getitem_rows, getitem_cols and coo_canonicalize in turn.
+    """
+    if selected_splinalg_library == "scipy.sparse":
+        sparse_mat_sub = _extract_coo(sparse_mat, np.asarray(sub_row), np.asarray(sub_col))
+        if sparse_mat_sub is not None:
+            return sparse_mat_sub
+    return coo_canonicalize(getitem_cols(getitem_rows(sparse_mat, sub_row), sub_col))
+
+
+def _extract_coo(sparse_mat: Sparse_Matrix, sub_row: np.ndarray, sub_col: np.ndarray) -> Optional[Sparse_Matrix]:
+    """Implements extract without converting all of sparse_mat to other formats. Returns None if it is not possible."""
+    if sparse_mat.format != "coo" or sparse_mat.nnz == 0 or not keeps_dtype(sparse_mat.dtype):
+        return None
+    keep, coords, keeps_order = None, [], True
+    for axis, (indices, sub) in enumerate(((sparse_mat.row, sub_row), (sparse_mat.col, sub_col))):
+        size = sparse_mat.shape[axis]
+        if len(sub) == 0 or sub.dtype.kind != "i" or sub.min() < 0 or sub.max() >= size:
+            return None
+        increasing = bool(np.all(sub[:-1] < sub[1:]))
+        if increasing and len(sub) == size:
+            coords.append(indices if keep is None else indices[keep])  # Selects everything
+            continue
+        if not increasing and len(np.unique(sub)) != len(sub):
+            return None
+        if not increasing and is_mislabeled(sparse_mat):
+            return None
+        keeps_order = keeps_order and increasing
+
+        if axis == 0 and 32 * len(sub) < len(indices) and np.all(indices[:-1] <= indices[1:]):
+            # Few rows of a matrix whose entries are sorted by row: look up where they start and end
+            starts, stops = np.searchsorted(indices, sub), np.searchsorted(indices, sub, side="right")
+            counts = stops - starts
+            new_indices = np.repeat(np.arange(len(sub)), counts)
+            keep = np.arange(len(new_indices)) + np.repeat(starts - (np.cumsum(counts) - counts), counts)
+            coords.append(new_indices.astype(indices.dtype))
+            continue
+
+        new_index = np.full(size, -1, dtype=indices.dtype)
+        new_index[sub] = np.arange(len(sub))
+        new_indices = new_index[indices if keep is None else indices[keep]]
+        found = np.flatnonzero(new_indices >= 0)
+        coords = [previous[found] for previous in coords]
+        coords.append(new_indices[found])
+        keep = found if keep is None else keep[found]
+
+    data = sparse_mat.data if keep is None else sparse_mat.data[keep]
+    selected = scisparse.coo_array((data, tuple(coords)), shape=(len(sub_row), len(sub_col)), copy=keep is None)
+    if keeps_order and in_order(*coords):
+        selected.has_canonical_format = LABELS_CANONICAL
+        return selected
+    if sparse_mat.has_canonical_format and keeps_order:
+        return None  # The label is wrong, so scipy.sparse would not sort the entries nor sum repeated ones
+    canonical = selected.tocsr().tocoo()
+    return canonical if canonical.nnz == selected.nnz else None  # Leave the summing of duplicates to scipy.sparse
+
+
+def condense(sparse_mat: Sparse_Matrix) -> Tuple[Sparse_Matrix, np.ndarray, np.ndarray]:
+    """
+    Remove empty rows and columns.
+    :param sparse_mat: input sparse matrix
+    :return: sparse_mat_out, good_rows, good_cols: sparse matrix without empty rows and columns, and Boolean arrays
+        indicating the rows and columns which are kept
+    Notes:
+        * When scipy.sparse is the selected sparse linear algebra library, sparse_mat_out is in COOrdinate format and
+            sorted by column and then by row
+    """
+    if (
+        selected_splinalg_library == "scipy.sparse"
+        and sparse_mat.format in ("coo", "csr")
+        and sparse_mat.nnz > 0
+        and not is_mislabeled(sparse_mat)
+    ):
+        sparse_mat_csc = sparse_mat.tocsc()
+        if sparse_mat_csc.nnz == sparse_mat.nnz:
+            good_rows = np.zeros(sparse_mat.shape[0], dtype=bool)
+            good_rows[sparse_mat_csc.indices] = True
+            good_cols = sparse_mat_csc.indptr[:-1] < sparse_mat_csc.indptr[1:]
+            row, data = sparse_mat_csc.indices, sparse_mat_csc.data
+            if not good_rows.all():
+                row = (np.cumsum(good_rows, dtype=row.dtype) - 1)[row]
+            counts = np.diff(sparse_mat_csc.indptr)[good_cols]
+            col = np.repeat(np.arange(len(counts), dtype=row.dtype), counts)
+            shape = (int(np.count_nonzero(good_rows)), len(counts))
+            return scisparse.coo_array((data, (row, col)), shape=shape), good_rows, good_cols
+
+    _, _, row_indptr = get_csr_params(sparse_mat)
+    good_rows = (row_indptr[:-1] < row_indptr[1:])
+    sparse_mat_out = getitem_rows(sparse_mat, good_rows)
+    _, _, col_indptr = get_csc_params(sparse_mat_out)
+    good_cols = (col_indptr[:-1] < col_indptr[1:])
+    return getitem_cols(sparse_mat_out, good_cols), good_rows, good_cols
+
+
+def reindex(sparse_mat: Sparse_Matrix, row_index: np.ndarray, col_index: np.ndarray, shape: Tuple[int, int],
+            dtype: Optional[Union[np.dtype, type[float], type[int]]] = None) -> Sparse_Matrix:
+    """
+    Move entries to other rows and columns, where row i becomes row row_index[i] and column j column col_index[j].
+    :param row_index: strictly increasing numpy array of integers
+    :param col_index: strictly increasing numpy array of integers
+    :param shape: 2-tuple of integers indicating the shape of the output
+    :param dtype: Optional dtype of the output
+    """
+    if selected_splinalg_library == "scipy.sparse" and sparse_mat.format == "coo":
+        coords = (row_index[sparse_mat.row], col_index[sparse_mat.col])
+        moved = scisparse.coo_array((sparse_mat.data, coords), shape=shape, dtype=dtype)
+        moved.has_canonical_format = in_order(*coords)  # Otherwise tocsr sorts the entries and sums repeated ones
+        return moved.tocsr()
+    row, col, data = get_coo_params(sparse_mat)
+    return from_coo(row_index[row], col_index[col], data, shape=shape, dtype=dtype)
 
 
 def getvalue(sparse_mat: Sparse_Matrix, row_index: int, col_index: int):

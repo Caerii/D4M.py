@@ -613,15 +613,9 @@ class Assoc:
         """
         row_dim, col_dim = _sparse.get_shape(self.adj)
 
-        _, _, row_indptr = _sparse.get_csr_params(self.adj)
-        good_rows = (row_indptr[:-1] < row_indptr[1:])
+        self.adj, good_rows, good_cols = _sparse.condense(self.adj)
         self.row = self.row[:row_dim][good_rows]
-        self.adj = _sparse.getitem_rows(self.adj, good_rows)
-
-        _, _, col_indptr = _sparse.get_csc_params(self.adj)
-        good_cols = (col_indptr[:-1] < col_indptr[1:])
         self.col = self.col[:col_dim][good_cols]
-        self.adj = _sparse.getitem_cols(self.adj, good_cols)
 
         # Account for empty arrays
         if (len(self.row) == 0
@@ -635,6 +629,16 @@ class Assoc:
             self.adj = _sparse.empty()
 
         return self
+
+    @staticmethod
+    def _condensed(row: np.ndarray, col: np.ndarray, adj: _sparse.Sparse_Matrix) -> "Assoc":
+        """Numerical associative array with the given sorted keys and matrix (of any format), without empty rows or
+        columns. The matrix must not be in use elsewhere."""
+        A = Assoc([], [], [])
+        if np.size(row) != 0 and np.size(col) != 0:
+            A.row, A.col, A.adj = row, col, adj
+            A.condense()
+        return A
 
     # extension of condense() which also removes unused values
     def deepcondense(self) -> "Assoc":
@@ -1080,9 +1084,7 @@ class Assoc:
             col_select, self.col, return_indices=True
         )
 
-        self_adj_sub = _sparse.getitem_rows(self.adj, row_index_map)
-        self_adj_sub = _sparse.getitem_cols(self_adj_sub, col_index_map)
-        self_adj_sub = _sparse.coo_canonicalize(self_adj_sub)
+        self_adj_sub = _sparse.extract(self.adj, row_index_map, col_index_map)
         subarray = Assoc(
             np.array(new_row),
             np.array(new_col),
@@ -1766,28 +1768,11 @@ class Assoc:
             # Take union of rows and cols while keeping track of indices
             row_union, row_index_self, row_index_other = util.sorted_union(self.row, other.row, return_index=True)
             col_union, col_index_self, col_index_other = util.sorted_union(self.col, other.col, return_index=True)
-            self_adj_row, self_adj_col, self_adj_data = _sparse.get_coo_params(self.adj)
-            other_adj_row, other_adj_col, other_adj_data = _sparse.get_coo_params(other.adj)
-            Aadj_reindex = _sparse.from_coo(row_index_self[self_adj_row],
-                                            col_index_self[self_adj_col],
-                                            self_adj_data,
-                                            shape=(len(row_union), len(col_union)),
-                                            dtype=float
-                                            )
-            Badj_reindex = _sparse.from_coo(row_index_other[other_adj_row],
-                                            col_index_other[other_adj_col],
-                                            other_adj_data,
-                                            shape=(len(row_union), len(col_union)),
-                                            dtype=float
-                                            )
-
-            summed = Assoc(row_union,
-                           col_union,
-                           1.0,
-                           _sparse.add(Aadj_reindex, Badj_reindex),
-                           aggregate="unique"
-                           )
-            summed.condense()
+            shape = (len(row_union), len(col_union))
+            Aadj_reindex = _sparse.reindex(self.adj, row_index_self, col_index_self, shape, dtype=float)
+            Badj_reindex = _sparse.reindex(other.adj, row_index_other, col_index_other, shape, dtype=float)
+            summed_adj = _sparse.add(Aadj_reindex, Badj_reindex, convert_to_coo=False)
+            summed = Assoc._condensed(row_union, col_union, summed_adj)
         else:
             # If one associative array is numerical (and the other is necessarily not), convert other via .logical()
             warning_message = (
@@ -1858,18 +1843,16 @@ class Assoc:
             )
 
             # Get appropriate sub-matrices and multiply
-            self_sparse = _sparse.getitem_cols(self_.adj, index_map_1)
-            other_sparse = _sparse.getitem_rows(other_.adj, index_map_2)
-            product_sparse = _sparse.matmul(self_sparse, other_sparse)
-            product_sparse = _sparse.coo_canonicalize(product_sparse)
-
-            product = Assoc(
-                self_.row, other_.col, 1.0, product_sparse, aggregate="unique"
-            )
+            # (unless this selects everything)
+            self_sparse, other_sparse = self_.adj, other_.adj
+            if not len(index_map_1) == len(self_.col) == _sparse.get_shape(self_sparse)[1]:
+                self_sparse = _sparse.getitem_cols(self_sparse, index_map_1)
+            if not len(index_map_2) == len(other_.row) == _sparse.get_shape(other_sparse)[0]:
+                other_sparse = _sparse.getitem_rows(other_sparse, index_map_2)
+            product_sparse = _sparse.matmul(self_sparse, other_sparse, convert_to_coo=False)
 
             # Remove empty rows and columns
-            product.condense()
-            return product
+            return Assoc._condensed(self_.row, other_.col, product_sparse)
         else:
             assert isinstance(other, float) or isinstance(other, int)
             if other == 0:

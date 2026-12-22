@@ -2983,6 +2983,24 @@ def test_build_with_more_than_2_to_the_31_positions():
 
 
 @needs_scipy
+@pytest.mark.parametrize("in_place", [False, True])
+def test_operations_after_changing_adj_by_hand(in_place):
+    keys = ["r%02d" % i for i in range(40)]
+    A = D4M.assoc.Assoc(keys, keys, np.arange(1.0, 41))
+    if in_place:
+        A.adj.row[:] = 39 - A.adj.row
+    else:
+        A.adj.row = 39 - A.adj.row
+    expected = A.adj.toarray()
+    assert A["r00,", :].triples() == [("r00", "r39", 40.0)]
+    assert np.array_equal(A[["r03", "r07"], :].adj.toarray(), [[0, 37.0], [33.0, 0]])
+    assert np.array_equal((A + A).adj.toarray(), expected + expected)
+    assert np.array_equal((A * A).adj.toarray(), expected * expected)
+    assert np.array_equal((A @ A).adj.toarray(), expected @ expected)
+    assert (A == 40).triples() == [("r00", "r39", 1.0)]
+
+
+@needs_scipy
 @pytest.mark.parametrize("dtype", [np.float64, np.float16, np.longdouble, np.int32, np.intc, np.uint8])
 def test_prevent_upcasting_dtype(dtype):
     """The dtype is that of a matrix converted by SciPy, even if D4M can skip the conversion."""
