@@ -397,16 +397,11 @@ def sparse_sum(sparse_mat: Sparse_Matrix, dimension: Optional[int] = None) \
         -> Union[np.ndarray, float]:
     if selected_splinalg_library == "python-graphblas":
         if dimension is None:
-            sparse_mat_sum = sparse_mat.reduce()
+            sparse_mat_sum = sparse_mat.reduce_scalar(gb.monoid.plus).new().get(0)
         elif dimension == 0:
-            v = sparse_mat.reduce_vector()
-            col, val = v.to_lists()
-            sparse_mat_sum = gb.Matrix.from_coo([0] * len(col), col, val)
+            sparse_mat_sum = sparse_mat.reduce_columnwise(gb.monoid.plus).new().to_dense(fill_value=0)
         elif dimension == 1:
-            sparse_mat_T = sparse_mat.transpose()
-            v = sparse_mat_T.reduce_vector()
-            row, val = v.to_lists()
-            sparse_mat_sum = gb.Matrix.from_coo(row, [0] * len(row), val)
+            sparse_mat_sum = sparse_mat.reduce_rowwise(gb.monoid.plus).new().to_dense(fill_value=0)
         else:
             raise ValueError("Invalid dimension argument.")
     elif selected_splinalg_library == "scipy.sparse":
@@ -416,10 +411,17 @@ def sparse_sum(sparse_mat: Sparse_Matrix, dimension: Optional[int] = None) \
     return sparse_mat_sum
 
 
+def from_row(values: np.ndarray) -> Sparse_Matrix:
+    """Sparse matrix with a single row which has the given values."""
+    if selected_splinalg_library == "python-graphblas":
+        return from_dense(np.array([values]))
+    return init([values])
+
+
 def logical(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
         sparse_mat_logical = sparse_mat.dup() if copy else sparse_mat
-        sparse_mat_logical = sparse_mat_logical.apply(gb.unary.one)
+        sparse_mat_logical = sparse_mat_logical.apply(gb.unary.one).new()
     elif selected_splinalg_library == "scipy.sparse":
         sparse_mat_logical = sparse_mat.copy() if copy else sparse_mat
         sparse_mat_logical.data[:] = 1.0
@@ -430,8 +432,7 @@ def logical(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
 
 def transpose(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
-        sparse_mat_t = sparse_mat.dup() if copy else sparse_mat
-        sparse_mat_t = sparse_mat_t.T
+        sparse_mat_t = sparse_mat.T.new()
     elif selected_splinalg_library == "scipy.sparse":
         sparse_mat_t = sparse_mat.transpose(copy=copy)
     else:

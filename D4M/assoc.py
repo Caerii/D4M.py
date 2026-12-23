@@ -1590,7 +1590,7 @@ class Assoc:
         if axis is None:
             return summed_sparse
         elif axis == 1:
-            summed_sparse_adj = _sparse.transpose(_sparse.init([summed_sparse]))
+            summed_sparse_adj = _sparse.transpose(_sparse.from_row(summed_sparse))
             A = Assoc(
                 self.row.copy(),
                 np.array([0]),
@@ -1599,7 +1599,7 @@ class Assoc:
                 aggregate="unique",
             )
         elif axis == 0:
-            summed_sparse_adj = _sparse.init([summed_sparse])
+            summed_sparse_adj = _sparse.from_row(summed_sparse)
             A = Assoc(
                 np.array([0]),
                 self.col.copy(),

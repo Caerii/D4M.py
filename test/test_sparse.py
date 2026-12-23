@@ -191,9 +191,6 @@ def test_nnz():
 )
 def test_sparse_sum(dimension, expected):
     """Verify whole-matrix, column-wise, and row-wise sums."""
-    if IS_GRAPHBLAS:
-        pytest.xfail("GraphBLAS sparse_sum uses APIs removed by the current dependency")
-
     actual = sparse.sparse_sum(matrix([[1, 2], [3, 4]]), dimension)
 
     if dimension is None:
