@@ -324,9 +324,9 @@ class Assoc:
                     "Invalid input: row, col, val must have compatible lengths."
                 )
 
-            grouped = util.group_triples(row, col, val, aggregate)
+            grouped = util.group_triples(row, col, val, aggregate, index_strings=True)
             if grouped is not None:
-                self._set_grouped_triples(*grouped[:5], prevent_upcasting=prevent_upcasting)
+                self._set_grouped_triples(*grouped[:6], prevent_upcasting=prevent_upcasting)
                 return
 
             row, col, val = util.aggregate_triples(row, col, val, aggregate)

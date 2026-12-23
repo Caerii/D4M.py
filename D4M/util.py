@@ -846,12 +846,15 @@ def group_triples(
     col: np.ndarray,
     val: np.ndarray,
     func: Callable[[KeyVal, KeyVal], KeyVal],
-) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Aggregate triples as aggregate_triples does, but return them sorted and with indices in place of the keys.
+    index_strings: bool = False,
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray], np.ndarray]]:
+    """Aggregate triples as aggregate_triples does, but return them sorted and with indices in place of the keys. If
+    index_strings is True, values which are strings may also be replaced by indices.
     Output:
         row_unique, col_unique = sorted arrays of the unique row and column keys
         row_index, col_index = indices into row_unique and col_unique, sorted by row and then by column, unique as pairs
-        new_val = value of each of these pairs
+        new_val, val_index = value of each of these pairs and None, or sorted array of unique strings and the index of
+            each value in it
         first_index = position in row, col, val at which each of these pairs first appears
         or None if the triples are not suited for this (e.g., because of NaN or object keys)
     """
@@ -867,9 +870,14 @@ def group_triples(
     span = len(row_unique) * len(col_unique)
     order, pairs = _sort_codes(row_index.astype(np.int64) * len(col_unique) + col_index, span)
     starts = np.append(0, np.flatnonzero(pairs[1:] != pairs[:-1]) + 1)
-    new_val = _combine_collisions(val, order, starts, func)
+    val_index = None
+    if index_strings and val.dtype.kind == "U" and (len(starts) == len(order) or func in (first, last, min, max)):
+        new_val, val_index = unique_inverse(val)
+        val_index = _combine_indices(val_index, order, starts, func)
+    else:
+        new_val = _combine_collisions(val, order, starts, func)
     first_index = order[starts]
-    return row_unique, col_unique, row_index[first_index], col_index[first_index], new_val, first_index
+    return row_unique, col_unique, row_index[first_index], col_index[first_index], new_val, val_index, first_index
 
 
 def _combine_indices(
@@ -1027,7 +1035,7 @@ def aggregate_triples(
     """
     grouped = group_triples(row, col, val, func)
     if grouped is not None:
-        *_, new_val, first_index = grouped
+        *_, new_val, _, first_index = grouped
         appearance = np.argsort(first_index)
         new_row, new_col = (
             trim_strings(keys) if keys.dtype.kind == "U" else keys
