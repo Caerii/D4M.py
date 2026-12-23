@@ -424,8 +424,7 @@ def transpose(sparse_mat: Sparse_Matrix, copy: bool = False) -> Sparse_Matrix:
         sparse_mat_t = sparse_mat.dup() if copy else sparse_mat
         sparse_mat_t = sparse_mat_t.T
     elif selected_splinalg_library == "scipy.sparse":
-        sparse_mat_t = sparse_mat.copy() if copy else sparse_mat
-        sparse_mat_t = sparse_mat_t.transpose()
+        sparse_mat_t = sparse_mat.transpose(copy=copy)
     else:
         sparse_mat_t = empty()
     return sparse_mat_t
