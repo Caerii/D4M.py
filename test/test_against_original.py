@@ -441,6 +441,22 @@ def test_larger(versions, seed):
         assert_same(versions, function, (original,), (current,), "call " + str(index), printed=False)
 
 
+@pytest.mark.parametrize("longest", [3, 6, 30])
+def test_many_strings(versions, longest):
+    """More strings than are encoded in one block."""
+    rng = np.random.default_rng([11, longest])
+    size = 40000
+    row = random_strings(rng, size, 20000, longest=longest)
+    col = random_strings(rng, size, 300, longest=longest)
+    val = random_strings(rng, size, 5000, longest=longest)
+
+    def function(version, *arguments):
+        A = build(version, *arguments)
+        return A, A + A.transpose(), A + A
+
+    assert_same(versions, function, (row, col, val), (row, col, val), "many strings")
+
+
 @pytest.mark.parametrize("seed", range(SEEDS))
 def test_aggregate_triples(versions, seed):
     """The collision handling on its own, whose output order is that of first appearance."""

@@ -631,6 +631,7 @@ def np_sorted(arr: np.ndarray) -> bool:
 # finding unique keys and colliding triples does not need Python loops or comparisons of strings.
 
 _MAX_CODE = 2 ** 62  # Codes and combinations of codes stay below this to fit into an int64
+_BLOCK_SIZE = 8192  # Number of strings whose characters are processed at once
 
 
 def is_plain(array: Any, kinds: str) -> bool:
@@ -699,23 +700,43 @@ def _compress_codes(codes: np.ndarray, span: int) -> Tuple[np.ndarray, np.ndarra
 
 def _encode_strings(array: np.ndarray) -> Tuple[np.ndarray, int]:
     """Map nonempty array of strings to integers in range(span) that compare in the same way; return them and span."""
-    characters = _characters(array).copy()  # Makes characters at the same position adjacent in memory
-    lowest, highest = characters.min(axis=1).tolist(), characters.max(axis=1).tolist()
-    codes, span = np.zeros(len(array), dtype=np.int64), 1
-    limit = _MAX_CODE >> len(array).bit_length()  # Leaves room for the positions in _sort_codes
-    for index, (low, high) in enumerate(zip(lowest, highest)):
-        if low == high:
-            continue
-        choices = high - low + 1
-        if span * choices > limit:
+    size, characters = len(array), _characters(array)
+    # Making characters at the same position adjacent in memory pays off, but for many strings only within blocks that fit
+    # into the cache
+    if size <= 4 * _BLOCK_SIZE:
+        characters, blocks = characters.copy(), [slice(None)]
+    else:
+        blocks = [slice(start, start + _BLOCK_SIZE) for start in range(0, size, _BLOCK_SIZE)]
+    lowest = highest = characters[:, 0]
+    for block in blocks:
+        part = np.ascontiguousarray(characters[:, block])
+        lowest = np.minimum(lowest, part.min(axis=1))
+        highest = np.maximum(highest, part.max(axis=1))
+    remaining = [
+        (index, low, high - low + 1)
+        for index, (low, high) in enumerate(zip(lowest.tolist(), highest.tolist())) if low < high
+    ]
+
+    codes, span = np.zeros(size, dtype=np.int64), 1
+    limit = _MAX_CODE >> size.bit_length()  # Leaves room for the positions in _sort_codes
+    while remaining:
+        if span * remaining[0][2] > limit:
             representatives, codes = _compress_codes(codes, span)
             span = len(representatives)
-            if span == len(array):
+            if span == size:
                 break  # All strings already differ, so the remaining characters do not matter
-        codes *= choices
-        codes += characters[index]
-        codes -= low
-        span *= choices
+        # Append as many characters as possible to the codes
+        count = 0
+        while count == 0 or (count < len(remaining) and span * remaining[count][2] <= limit):
+            span *= remaining[count][2]
+            count += 1
+        for block in blocks:
+            part = codes[block]
+            for index, low, choices in remaining[:count]:
+                part *= choices
+                part += characters[index, block]
+                part -= low
+        remaining = remaining[count:]
     return codes, span
 
 
