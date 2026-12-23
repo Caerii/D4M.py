@@ -1923,7 +1923,7 @@ class Assoc:
             if other == 0:
                 return Assoc([], [], [])
             else:
-                self_.adj = self_.adj.multiply(other)
+                self_.adj = _sparse.scale(self_.adj, other)
                 return self_
 
     def __rmatmul__(self, other):
@@ -1970,15 +1970,15 @@ class Assoc:
             self_.col, other_.col, return_index=True
         )
 
-        self_sub = _sparse.extract(self_.adj, row_index_self, col_index_self).tocsr()
-        other_sub = _sparse.extract(other_adj, row_index_other, col_index_other).tocsr()
-        multiplied_adj = self_sub.multiply(other_sub)
+        self_sub = _sparse.to_csr(_sparse.extract(self_.adj, row_index_self, col_index_self), copy=False)
+        other_sub = _sparse.to_csr(_sparse.extract(other_adj, row_index_other, col_index_other), copy=False)
+        multiplied_adj = _sparse.ewise_mult(self_sub, other_sub)
 
         # By now other is numerical in any case, so the result is numerical if self is
         if isinstance(self_.val, float):
             return Assoc._condensed(row_int, col_int, multiplied_adj)
 
-        multiplied = Assoc._assemble(row_int, col_int, cpy.copy(self_.val), multiplied_adj.astype(int))
+        multiplied = Assoc._assemble(row_int, col_int, cpy.copy(self_.val), _sparse.astype(multiplied_adj, int))
         multiplied.condense()
         multiplied.deepcondense()
 
@@ -2015,9 +2015,7 @@ class Assoc:
             else:
                 other_inv = other.dropzeros(copy=True)
 
-            other_inv.adj.data = np.reciprocal(
-                other_inv.adj.data.astype(float, copy=False)
-            )
+            other_inv.adj = _sparse.reciprocal(other_inv.adj)
 
             return self_.multiply(other_inv)
         else:

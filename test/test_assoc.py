@@ -2976,7 +2976,6 @@ needs_scipy = pytest.mark.skipif(
 )
 
 
-@needs_scipy
 def test_multiply_numbers_by_strings_keeps_decimals():
     numbers = D4M.assoc.Assoc("r1,r2,", "c1,c2,", [0.5, 2.7])
     strings = D4M.assoc.Assoc("r1,r2,", "c1,c2,", "x,y,")
@@ -2987,7 +2986,6 @@ def test_multiply_numbers_by_strings_keeps_decimals():
         assert (strings * numbers).triples() == [("r1", "c1", "x"), ("r2", "c2", "y")]
 
 
-@needs_scipy
 def test_multiply_infinity_by_strings():
     numbers = D4M.assoc.Assoc("r1,r2,", "c1,c2,", [np.nan, np.inf])
     strings = D4M.assoc.Assoc("r1,r2,", "c1,c2,", "x,y,")
@@ -3061,3 +3059,11 @@ def test_pyplot_is_available_but_only_loaded_when_used():
         "assert matplotlib.pyplot.show is print\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_multiply_arrays_without_common_keys():
+    A = D4M.assoc.Assoc("r1,r2,", "c1,c2,", 1)
+    B = D4M.assoc.Assoc("c3,c3,", "d1,d2,", 1)
+    assert D4M.assoc.is_empty_assoc(A @ B)
+    assert D4M.assoc.is_empty_assoc(A * B)
+    assert D4M.assoc.assoc_equal(A + D4M.assoc.Assoc([], [], []), A)

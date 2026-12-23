@@ -351,7 +351,12 @@ def matmul(sparse_mat_A: Sparse_Matrix,
             False, the format of the output sparse_mat_out is CSR (compressed sparse row)
     """
     if selected_splinalg_library == "python-graphblas":
-        sparse_mat_out = sparse_mat_A @ sparse_mat_B
+        product = sparse_mat_A @ sparse_mat_B
+        if nnz(sparse_mat_A) == 0 or nnz(sparse_mat_B) == 0:
+            # SuiteSparse:GraphBLAS 10.5.3 returns a full matrix here if all values of A and B were the same
+            sparse_mat_out = gb.Matrix(product.dtype, product.nrows, product.ncols)
+        else:
+            sparse_mat_out = drop_zeros(product.new())  # as scipy.sparse does
     elif selected_splinalg_library == "scipy.sparse":
         # scipy.sparse multiplies csr @ csr (and would convert a csc factor)
         if sparse_mat_A.format == "csr":
@@ -375,12 +380,27 @@ def matmul(sparse_mat_A: Sparse_Matrix,
 
 def ewise_mult(sparse_mat_A: Sparse_Matrix, sparse_mat_B: Sparse_Matrix, convert_to_coo: bool = True) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
-        sparse_mat_out = sparse_mat_A.ewise_mult(sparse_mat_B)
+        sparse_mat_out = drop_zeros(sparse_mat_A.ewise_mult(sparse_mat_B).new())  # as scipy.sparse does
     elif selected_splinalg_library == "scipy.sparse":
         sparse_mat_out = sparse_mat_A.multiply(sparse_mat_B)  # would converting to CSR/CSC be better?
     else:
         sparse_mat_out = empty()
     return sparse_mat_out
+
+
+def scale(sparse_mat: Sparse_Matrix, factor: Union[int, float]) -> Sparse_Matrix:
+    """Multiply all entries by the same number."""
+    if selected_splinalg_library == "python-graphblas":
+        return sparse_mat.apply(gb.binary.times, right=factor).new()
+    return sparse_mat.multiply(factor)
+
+
+def reciprocal(sparse_mat: Sparse_Matrix) -> Sparse_Matrix:
+    """Replace all entries by their reciprocals, in place if possible."""
+    if selected_splinalg_library == "python-graphblas":
+        return sparse_mat.dup(dtype=float).apply(gb.unary.minv).new()
+    sparse_mat.data = np.reciprocal(sparse_mat.data.astype(float, copy=False))
+    return sparse_mat
 
 
 def nnz(sparse_mat: Sparse_Matrix) -> int:
