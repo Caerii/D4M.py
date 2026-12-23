@@ -2996,6 +2996,16 @@ def test_multiply_infinity_by_strings():
     assert np.isnan(data[0]) and np.isinf(data[1])
 
 
+@pytest.mark.parametrize("dtype", [int, pytest.param(np.longdouble, marks=needs_scipy)])
+def test_combine_warns_about_different_types_of_numbers(dtype):
+    A = D4M.assoc.Assoc("r1,r2,", "c1,c2,", [1, 2])
+    B = D4M.assoc.Assoc("r1,r2,", "c1,c2,", np.array([1, 2], dtype=dtype), prevent_upcasting=True)
+    if dtype is np.longdouble and B.adj.dtype.char != "g":
+        pytest.skip("This version of SciPy turns np.longdouble into np.float64")
+    with pytest.warns(UserWarning, match="incompatible dtypes"):
+        A.combine(B, min)
+
+
 def test_build_with_more_than_2_to_the_31_positions():
     # Positions row * 60000 + column do not fit into 32 bits, the default integer of numpy 1.x on Windows
     keys = np.arange(60000)

@@ -378,18 +378,28 @@ class Assoc:
         row_index: np.ndarray,
         col_index: np.ndarray,
         val: np.ndarray,
+        val_index: Optional[np.ndarray] = None,
         prevent_upcasting: bool = False,
     ) -> None:
         """Set attributes from the output of util.group_triples, i.e., from sorted unique row and column keys and
-        entries (row[row_index[i]], col[col_index[i]], val[i]) without collisions, sorted by row and then by column."""
+        entries (row[row_index[i]], col[col_index[i]], val[i]) without collisions, sorted by row and then by column.
+        If val_index is given, val is a sorted array of unique strings and the entries have the values
+        val[val_index[i]] instead."""
         # The keys of null values still count for the width of string dtypes
         row, col = (util.trim_strings(keys) if keys.dtype.kind == "U" else keys for keys in (row, col))
 
         good = util.not_null(val)
+        if val_index is not None:
+            good = good[val_index]
         if not good.all():
             row, row_index = util.drop_unused(row, row_index[good])
             col, col_index = util.drop_unused(col, col_index[good])
-            val = val[good]
+            if val_index is None:
+                val = val[good]
+            else:
+                val_index = val_index[good]
+        if val_index is not None:
+            val, val_index = util.drop_unused(val, val_index)
 
         if np.size(val) == 0:
             self.row = np.empty(0)
@@ -406,7 +416,10 @@ class Assoc:
                                         dtype=None if prevent_upcasting else float, canonical=True)
             return
 
-        self.val, val_index = util.unique_inverse(val)
+        if val_index is None:
+            self.val, val_index = util.unique_inverse(val)
+        else:
+            self.val = util.trim_strings(val)
         if util.is_numeric(self.val[-1]):
             self.val = 1.0
             self.adj = _sparse.from_coo(row_index, col_index, val, shape=shape,
@@ -1633,6 +1646,19 @@ class Assoc:
             - If one of self.val and other.val has string data while the other has numerical data, the numerical
                 data is automatically converted into string data.
         """
+        if not (right_zero or left_zero or is_empty_assoc(self) or is_empty_assoc(other)):
+            entries, other_entries = _sparse.get_coo_params(self.adj), _sparse.get_coo_params(other.adj)
+            if _sparse.in_order(*entries[:2]) and _sparse.in_order(*other_entries[:2]):
+                merged = util.merge_triples(
+                    (self.row, self.col, self.val), entries,
+                    (other.row, other.col, other.val), other_entries,
+                    operation_dict.get(binary_op, binary_op) if isinstance(binary_op, str) else binary_op,
+                )
+                if merged is not None:
+                    combined = Assoc.__new__(Assoc)
+                    combined._set_grouped_triples(*merged)
+                    return combined
+
         self_row, self_col, self_val = self.find()
         other_row, other_col, other_val = other.find()
         if (

@@ -68,6 +68,22 @@ def _merge_sorted(
     return entries, order, starts
 
 
+def _union_with_maps(
+    array_1: np.ndarray, array_2: np.ndarray
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Same as sorted_union with return_index=True, or None if _merge_sorted does not support array_1 and array_2."""
+    merged = _merge_sorted(array_1, array_2)
+    if merged is None:
+        return None
+    entries, order, starts = merged
+    union = entries[starts]
+    if union.dtype.kind == "U":
+        union = trim_strings(union)
+    index_map = np.empty(len(order), dtype=int)
+    index_map[order] = np.cumsum(starts) - 1
+    return union, index_map[: len(array_1)], index_map[len(array_1):]
+
+
 def sorted_union(
     array_1: np.ndarray, array_2: np.ndarray, return_index: bool = False
 ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
@@ -88,18 +104,9 @@ def sorted_union(
         sorted_union(np.array([0,1,4,6]), np.array([0,4,7]))
             = np.array([0,1,4,6,7])
     """
-    merged = _merge_sorted(array_1, array_2)
+    merged = _union_with_maps(array_1, array_2)
     if merged is not None:
-        entries, order, starts = merged
-        union = entries[starts]
-        if union.dtype.kind == "U":
-            union = trim_strings(union)
-        if return_index:
-            index_map = np.empty(len(order), dtype=int)
-            index_map[order] = np.cumsum(starts) - 1
-            return union, index_map[: len(array_1)], index_map[len(array_1):]
-        else:
-            return union
+        return merged if return_index else merged[0]
 
     union = list()
     index_map_1, index_map_2 = list(), list()
@@ -842,6 +849,115 @@ def group_triples(
     new_val = _combine_collisions(val, order, starts, func)
     first_index = order[starts]
     return row_unique, col_unique, row_index[first_index], col_index[first_index], new_val, first_index
+
+
+def _combine_indices(
+    index: np.ndarray, order: np.ndarray, starts: np.ndarray, func: Callable[[KeyVal, KeyVal], KeyVal]
+) -> Optional[np.ndarray]:
+    """Same as _combine_collisions for strings given by their indices in a sorted array of unique strings, if func always
+    returns one of its arguments. Otherwise, returns None."""
+    if len(starts) == len(order) or func is first:
+        return index[order[starts]]
+    if func is last:
+        return index[order[np.append(starts[1:], len(order)) - 1]]
+    if func is min or func is max:
+        return (np.minimum if func is min else np.maximum).reduceat(index[order], starts)
+    return None
+
+
+def _combine_strings(
+    values_1: np.ndarray, index_1: np.ndarray, values_2: np.ndarray, index_2: np.ndarray,
+    order: np.ndarray, starts: np.ndarray, func: Callable[[KeyVal, KeyVal], KeyVal]
+) -> Optional[Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """Same as _combine_collisions for the strings values_1[index_1] followed by values_2[index_2], where at most one of
+    each collide, and values_1 and values_2 are sorted and without duplicates.
+    Output:
+        values, index = sorted array of unique strings, and the index of the value of each group in it, or
+            the array of the values itself and None
+        or None if values_1 and values_2 are not of this form
+    """
+    merged = _union_with_maps(values_1, values_2)
+    if merged is None:
+        return None
+    values, map_1, map_2 = merged
+    index = np.concatenate((map_1[index_1], map_2[index_2]))
+    combined = _combine_indices(index, order, starts, func)
+    if combined is not None:
+        return values, combined
+    if func is not add:
+        return _combine_collisions(values[index], order, starts, func), None
+
+    combined = index[order[starts]]
+    is_pair = np.diff(np.append(starts, len(order))) == 2
+    left, right = order[starts[is_pair]], order[starts[is_pair] + 1] - len(index_1)
+    # The same two strings often occur together more than once, so only append them once
+    pairs = index_1[left].astype(np.int64) * len(values_2) + index_2[right]
+    representatives, pair_index = _compress_codes(pairs, len(values_1) * len(values_2))
+    left, right = left[representatives], right[representatives]
+    joined = np.char.add(values_1[index_1[left]], values_2[index_2[right]])
+    combined[is_pair] = len(values) + pair_index
+    values, new_index = unique_inverse(np.concatenate((values, joined)))
+    return values, new_index[combined]
+
+
+def merge_triples(
+    keys_1: Tuple[np.ndarray, np.ndarray, Union[float, np.ndarray]],
+    entries_1: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    keys_2: Tuple[np.ndarray, np.ndarray, Union[float, np.ndarray]],
+    entries_2: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    func: Callable[[KeyVal, KeyVal], KeyVal],
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]]:
+    """Aggregate the triples of two associative arrays without looking up their keys and strings again.
+    Inputs:
+        keys_1, keys_2 = attributes row, col and val of the associative arrays
+        entries_1, entries_2 = row indices, column indices and data of their sparse matrices, sorted by row and then by
+            column, without repeated positions
+        func = collision function
+    Output:
+        row_unique, col_unique, row_index, col_index = as for group_triples
+        new_val, val_index = value of each pair of indices and None, or sorted array of unique strings and the index of
+            each value in it
+        or None if the associative arrays are not suited for this
+    """
+    numerical = isinstance(keys_1[2], float)
+    if not callable(func) or numerical != isinstance(keys_2[2], float) or not len(entries_1[0]) or not len(entries_2[0]):
+        return None
+    pairs = [(keys_1[0], keys_2[0]), (keys_1[1], keys_2[1])] + ([(entries_1[2], entries_2[2])] if numerical else [])
+    if any(one.dtype.char != two.dtype.char for one, two in pairs):
+        return None  # Not even types which numpy considers equal, like np.longdouble and np.float64 on Windows
+    for (row, col, val), (_, _, data) in ((keys_1, entries_1), (keys_2, entries_2)):
+        if not (
+            is_plain(row, "iufU") and is_plain(col, "iufU")
+            and not has_ambiguous_floats(row) and not has_ambiguous_floats(col)
+            and (
+                is_plain(data, "iuf") if numerical
+                else is_plain(val, "U") and is_plain(data, "i") and data.min() >= 1 and data.max() <= len(val)
+            )
+        ):
+            return None
+
+    unions = []
+    for axis in (0, 1):
+        merged = _union_with_maps(keys_1[axis], keys_2[axis])
+        if merged is None:
+            return None
+        union, map_1, map_2 = merged
+        unions.append(drop_unused(union, np.concatenate((map_1[entries_1[axis]], map_2[entries_2[axis]]))))
+    (row_unique, row_index), (col_unique, col_index) = unions
+    positions = row_index.astype(np.int64) * len(col_unique) + col_index
+    order = np.argsort(positions, kind="stable")  # Takes linear time, since this merges two sorted runs
+    positions = positions[order]
+    starts = np.append(0, np.flatnonzero(positions[1:] != positions[:-1]) + 1)
+    if numerical:
+        new_val = _combine_collisions(np.append(entries_1[2], entries_2[2]), order, starts, func)
+        val_index = None
+    else:
+        combined = _combine_strings(keys_1[2], entries_1[2] - 1, keys_2[2], entries_2[2] - 1, order, starts, func)
+        if combined is None:
+            return None
+        new_val, val_index = combined
+    first_index = order[starts]
+    return row_unique, col_unique, row_index[first_index], col_index[first_index], new_val, val_index
 
 
 def drop_unused(keys: np.ndarray, index: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
