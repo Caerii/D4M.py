@@ -2,7 +2,6 @@ import numpy as np
 import os
 from functools import lru_cache
 from typing import Union, Tuple, Optional
-import graphblas as gb
 import scipy.sparse as scisparse
 
 supported_splinalg_libraries = {"scipy.sparse", "python-graphblas"}
@@ -21,6 +20,7 @@ def _unsupported():
 
 
 if selected_splinalg_library == "python-graphblas":
+    import graphblas as gb  # Takes seconds, so only import it if it is used
     Sparse_Matrix = gb.Matrix
 elif selected_splinalg_library == "scipy.sparse":
     Sparse_Matrix = Union[scisparse.coo_array, scisparse.csr_array, scisparse.csc_array, scisparse.sparray]

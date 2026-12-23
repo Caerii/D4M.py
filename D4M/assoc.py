@@ -1,12 +1,13 @@
 # Import packages
 from scipy import io, sparse
 import numpy as np
-import matplotlib.pyplot as plt
 import csv
 import shutil
 import warnings
 import copy as cpy
+from importlib import import_module as _import_module
 from numbers import Number
+from types import ModuleType as _ModuleType
 from typing import Union, Tuple, Optional, Callable, Sequence, List, Dict, Any
 
 
@@ -21,6 +22,25 @@ KeyVal = Union[str, Number]
 StrList = Union[str, Sequence[str]]
 ArrayLike = Union[KeyVal, Sequence[KeyVal], np.ndarray]
 Selectable = Union[ArrayLike, slice, Callable]
+
+
+class _Pyplot(_ModuleType):
+    """Stands in for matplotlib.pyplot, which takes seconds to import, and imports it when it is first used."""
+
+    def __getattr__(self, name):
+        return getattr(_import_module("matplotlib.pyplot"), name)
+
+    def __setattr__(self, name, value):
+        setattr(_import_module("matplotlib.pyplot"), name, value)
+
+    def __delattr__(self, name):
+        delattr(_import_module("matplotlib.pyplot"), name)
+
+    def __dir__(self):
+        return dir(_import_module("matplotlib.pyplot"))
+
+
+plt = _Pyplot("matplotlib.pyplot")
 
 
 # Comparison functions behind ==, !=, <, >, <= and >= for associative arrays
@@ -1340,7 +1360,7 @@ class Assoc:
 
         return None
 
-    def spy(self, rename_axes: bool = False, **pyplot_spy_kwargs) -> plt.Line2D:
+    def spy(self, rename_axes: bool = False, **pyplot_spy_kwargs) -> "plt.Line2D":
         """Print spy plot of self.adj"""
 
         def bounded_interpolator(x, min_point, max_point):

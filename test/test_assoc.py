@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 import numpy as np
 import scipy.sparse as sp
@@ -3032,3 +3035,19 @@ def test_prevent_upcasting_dtype(dtype):
     A = D4M.assoc.Assoc(["a", "b"], ["x", "y"], values, prevent_upcasting=True)
     assert A.adj.dtype.char == exp_dtype.char
     assert np.array_equal(A.adj.toarray(), np.diag(values).astype(exp_dtype))
+
+
+def test_pyplot_is_available_but_only_loaded_when_used():
+    code = (
+        "import sys\n"
+        "from D4M.assoc import *\n"
+        "import D4M.assoc\n"
+        "assert 'matplotlib' not in sys.modules\n"
+        "assert plt is D4M.assoc.plt\n"
+        "used = plt.Line2D, plt.show\n"
+        "import matplotlib.pyplot\n"
+        "assert used == (matplotlib.pyplot.Line2D, matplotlib.pyplot.show)\n"
+        "plt.show = print\n"
+        "assert matplotlib.pyplot.show is print\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
