@@ -76,6 +76,8 @@ def describe(thing):
     if isinstance(thing, np.ndarray):
         if thing.dtype == object:
             return "array", "object", thing.shape, tuple(describe(item) for item in thing.tolist())
+        if thing.dtype.char == "g":  # The bytes of np.longdouble include unused ones with arbitrary contents
+            return "array", thing.dtype.str, thing.shape, tuple(repr(item) for item in thing.ravel())
         return "array", thing.dtype.str, thing.shape, thing.tobytes()
     if type(thing).__name__ == "Assoc":
         adj = thing.adj if CURRENT_SCIPY else thing.adj.tocoo()  # Old versions of scipy also return CSR in one case

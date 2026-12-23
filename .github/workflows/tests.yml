@@ -1,19 +1,81 @@
 name: Tests
 
 on:
+  push:
+    branches: [master]
   pull_request:
     types: [opened, synchronize]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  versions:
+    name: Python ${{ matrix.python }}, numpy ${{ matrix.numpy }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.12"
+            numpy: "2.5.5"
+            scipy: "1.18.1"
+          # Three tests expect scipy to remember that a converted matrix is canonical, which this version does not.
+          # They also fail with the original project.
+          - python: "3.10"
+            numpy: "1.26.4"
+            scipy: "1.11.4"
+            deselect: >-
+              --deselect "test/test_sparse.py::test_from_coo[None-None]"
+              --deselect "test/test_sparse.py::test_from_coo[shape1-float]"
+              --deselect "test/test_sparse.py::test_coo_canonicalize_copy_semantics"
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install
+        run: python -m pip install numpy==${{ matrix.numpy }} scipy==${{ matrix.scipy }} matplotlib py4j pytest
+
+      - name: Run tests
+        run: python -m pytest test/test_util.py test/test_assoc.py test/test_sparse.py ${{ matrix.deselect }}
+
+      - name: Check out the original project
+        uses: actions/checkout@v7
+        with:
+          ref: 242b57b5fc0d9cc6de1e8184285dc5f90acb2879
+          path: original
+
+      # The original imports python-graphblas even if it does not use it
+      - name: Compare with the original
+        run: |
+          python -m pip install python-graphblas numpy==${{ matrix.numpy }} scipy==${{ matrix.scipy }}
+          python -m pip list | grep -i "^numpy \|^scipy \|graphblas"
+          python -m pytest test/test_against_original.py
+        env:
+          D4M_ORIGINAL: original
+          D4M_ORIGINAL_SEEDS: "100"
+
+  container:
     name: Container tests
+    # Builds GraphBLAS from source, so it does not run on every push
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build test image
         run: docker build --file Containerfile.test --tag d4m-test .
