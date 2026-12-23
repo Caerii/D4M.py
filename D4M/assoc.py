@@ -242,7 +242,7 @@ class Assoc:
         else:
             if adj is not None:
                 adj = _sparse.to_coo(adj)
-                _sparse.eliminate_zeros(adj)
+                adj = _sparse.drop_zeros(adj)
                 adj_row, adj_col, adj_data = _sparse.get_coo_params(adj)
 
                 if isinstance(val, float) and val == 1.0:
@@ -561,7 +561,7 @@ class Assoc:
                 A = self.deepcopy()
 
             # Remove zeros and update row and col appropriately
-            _sparse.eliminate_zeros(A.adj)
+            A.adj = _sparse.drop_zeros(A.adj)
             A.condense()
         # Otherwise, manually remove and remake Assoc instance
         else:
@@ -618,12 +618,12 @@ class Assoc:
                 )
                 A.col = np.delete(A.col, null_col_indices)
 
+            good = new_data != 0
             A.adj = _sparse.from_coo(
-                new_row_indices, new_col_indices, new_data,
+                new_row_indices[good], new_col_indices[good], new_data[good],
                 dtype=int,
                 shape=(len(A.row), len(A.col)),
             )
-            _sparse.eliminate_zeros(A.adj)
 
         return A
 
@@ -821,7 +821,7 @@ class Assoc:
                 if np.issubdtype(new_val.dtype, type(null_value)):
                     new_val = new_val[np.where(new_val != null_value)]
 
-        _sparse.eliminate_zeros(self.adj)
+        self.adj = _sparse.drop_zeros(self.adj)
         adj_row, adj_col, adj_data = _sparse.get_coo_params(self.adj)
         if len(new_val) == 1:
             triple_num = _sparse.nnz(self.adj)
@@ -1441,7 +1441,7 @@ class Assoc:
         else:
             offset_diagonal = _sparse.from_coo(row_map, col_map, np.ones(dim), dtype=int)
             offset_square = _sparse.ewise_mult(self.adj, offset_diagonal)
-            _sparse.eliminate_zeros(offset_square)  # Just to be safe
+            offset_square = _sparse.drop_zeros(offset_square)  # Just to be safe
 
             # Extract the row and col indices that actually appear among diagonal entries
             offset_square_row, offset_square_col, offset_square_data = _sparse.get_coo_params(offset_square)

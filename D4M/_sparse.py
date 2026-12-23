@@ -267,6 +267,14 @@ def eliminate_zeros(sparse_mat: Sparse_Matrix) -> None:
     return None
 
 
+def drop_zeros(sparse_mat: Sparse_Matrix) -> Sparse_Matrix:
+    """Remove stored zeros with every library, unlike eliminate_zeros. This may change sparse_mat itself."""
+    if selected_splinalg_library == "python-graphblas":
+        return sparse_mat.select("!=", 0).new()
+    eliminate_zeros(sparse_mat)
+    return sparse_mat
+
+
 def copy(sparse_mat: Sparse_Matrix) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
         sparse_mat_copy = sparse_mat.dup()
@@ -296,7 +304,7 @@ def add(sparse_mat_A: Sparse_Matrix,
             is opaque, so the convert_to_coo parameter is not used
     """
     if selected_splinalg_library == "python-graphblas":
-        sparse_mat_out = sparse_mat_A + sparse_mat_B
+        sparse_mat_out = drop_zeros(sparse_mat_A + sparse_mat_B)  # as scipy.sparse does
     elif selected_splinalg_library == "scipy.sparse":
         if sparse_mat_A.format == "csr":
             sparse_mat_Acsx = sparse_mat_A
