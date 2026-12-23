@@ -1834,8 +1834,8 @@ class Assoc:
             row_union, row_index_self, row_index_other = util.sorted_union(self.row, other.row, return_index=True)
             col_union, col_index_self, col_index_other = util.sorted_union(self.col, other.col, return_index=True)
             shape = (len(row_union), len(col_union))
-            Aadj_reindex = _sparse.reindex(self.adj, row_index_self, col_index_self, shape, dtype=float)
-            Badj_reindex = _sparse.reindex(other.adj, row_index_other, col_index_other, shape, dtype=float)
+            Aadj_reindex = _sparse.reindex(self.adj, row_index_self, col_index_self, shape, dtype=float, by_column=True)
+            Badj_reindex = _sparse.reindex(other.adj, row_index_other, col_index_other, shape, dtype=float, by_column=True)
             summed_adj = _sparse.add(Aadj_reindex, Badj_reindex, convert_to_coo=False)
             summed = Assoc._condensed(row_union, col_union, summed_adj)
         else:

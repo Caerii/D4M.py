@@ -699,7 +699,7 @@ def condense(sparse_mat: Sparse_Matrix) -> Tuple[Sparse_Matrix, np.ndarray, np.n
     """
     if (
         selected_splinalg_library == "scipy.sparse"
-        and sparse_mat.format in ("coo", "csr")
+        and (sparse_mat.format in ("coo", "csr") or (sparse_mat.format == "csc" and sparse_mat.has_canonical_format))
         and sparse_mat.nnz > 0
         and not is_mislabeled(sparse_mat)
     ):
@@ -746,19 +746,20 @@ def is_clean(sparse_mat: Sparse_Matrix) -> bool:
 
 
 def reindex(sparse_mat: Sparse_Matrix, row_index: np.ndarray, col_index: np.ndarray, shape: Tuple[int, int],
-            dtype: Optional[Union[np.dtype, type[float], type[int]]] = None) -> Sparse_Matrix:
+            dtype: Optional[Union[np.dtype, type[float], type[int]]] = None, by_column: bool = False) -> Sparse_Matrix:
     """
     Move entries to other rows and columns, where row i becomes row row_index[i] and column j column col_index[j].
     :param row_index: strictly increasing numpy array of integers
     :param col_index: strictly increasing numpy array of integers
     :param shape: 2-tuple of integers indicating the shape of the output
     :param dtype: Optional dtype of the output
+    :param by_column: Optional boolean asking for an output that can be condensed quickly (if possible)
     """
     if selected_splinalg_library == "scipy.sparse" and sparse_mat.format == "coo":
         coords = (row_index[sparse_mat.row], col_index[sparse_mat.col])
         moved = scisparse.coo_array((sparse_mat.data, coords), shape=shape, dtype=dtype)
         moved.has_canonical_format = in_order(*coords)  # Otherwise tocsr sorts the entries and sums repeated ones
-        return moved.tocsr()
+        return moved.tocsc() if by_column and moved.has_canonical_format else moved.tocsr()
     row, col, data = get_coo_params(sparse_mat)
     return from_coo(row_index[row], col_index[col], data, shape=shape, dtype=dtype)
 
