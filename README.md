@@ -1,5 +1,64 @@
 # Python D4M
 
+**This is a fork of [Accla/D4M.py](https://github.com/Accla/D4M.py) that makes associative arrays faster and keeps their results the same.**
+D4M.py is the work of its original authors, whose description, documentation and citation follow below.
+The licence is unchanged: GPL-2.0, see [COPYING.txt](COPYING.txt) and [COPYRIGHT.txt](COPYRIGHT.txt).
+
+## About this fork
+
+### Compatibility
+
+The fork starts from commit `242b57b` of the original and is meant to be a drop-in replacement for it.
+The [comparison test](test/test_against_original.py) runs the same operations on many small random arrays in both versions.
+Keys, values, types, stored order, errors and warnings all have to be identical.
+GitHub Actions runs it with a small number of seeds on every push to `master`. To run it yourself:
+```
+pip install numpy scipy matplotlib py4j pytest python-graphblas
+git worktree add ../d4m-original 242b57b
+D4M_ORIGINAL=../d4m-original python -m pytest test/test_against_original.py
+```
+This uses 400 seeds and takes several minutes; set `D4M_ORIGINAL_SEEDS` to a smaller number for a quicker check.
+
+There are three intended differences:
+- Selecting rows and columns no longer prints debugging output.
+- `python-graphblas` is only needed for the experimental GraphBLAS backend.
+- `matplotlib` is only loaded when something is plotted.
+
+The comparison covers the default SciPy backend, not the GraphBLAS backend or the database connection.
+It has been run with numpy 2.5.5 and scipy 1.18.1 on Python 3.12, and with numpy 1.26.4 and scipy 1.11.4 on Python 3.10.
+
+### Speed
+
+Median time in milliseconds for the original and for this fork:
+
+| Operation | 100,000 entries | | 1,000,000 entries | |
+|---|---|---|---|---|
+| Build, string keys | 490 → 48 | 10x | 9224 → 648 | 14x |
+| Build, string values | 602 → 56 | 11x | 10255 → 932 | 11x |
+| Select one row | 3.4 → 1.8 | 1.9x | 34 → 7.4 | 4.6x |
+| Select rows by prefix | 28 → 1.9 | 15x | 385 → 19 | 21x |
+| Transpose | 3.7 → 1.9 | 1.9x | 55 → 31 | 1.8x |
+| Add | 107 → 24 | 4.5x | 1206 → 397 | 3.0x |
+| Add, string values | 1053 → 156 | 6.8x | 18206 → 2322 | 7.8x |
+| Element-wise multiply | 97 → 20 | 4.8x | 1283 → 226 | 5.7x |
+| Matrix multiply | 119 → 29 | 4.1x | 1425 → 282 | 5.1x |
+| Sum down columns | 6.7 → 2.4 | 2.8x | 37 → 14 | 2.6x |
+| Compare with a number | 4359 → 8.5 | 514x | 50927 → 105 | 486x |
+
+Measured at commit `4898b01` on an Intel Core i7-10700KF with Windows 11, Python 3.12.0, numpy 2.5.5 and scipy 1.18.1.
+The machine was busy with other work, so the two versions took turns; expect other absolute times elsewhere.
+The debugging output was removed from the original for this table, because printing would make its selections look even slower.
+Gains are smaller for small arrays: with 1,000 entries they started at 1.2x.
+
+To run the benchmark, with the original checked out as above:
+```
+python benchmarks/bench.py ../d4m-original . --sizes 1000 10000 100000 --rounds 3
+```
+It prints the median and the worst time of each operation, and reports if the two versions computed different results.
+This runs the original as it is, including its debugging output, so the gains for selections come out larger than in the table.
+
+## About D4M.py
+
 D4M.py is a module for Python that allows unstructured data to be represented as triples in sparse matrics (Associative Arrays) and can be manipulated using standard linear algebraic operations.
 Using D4M it is possible to construct advanced analytics with just a few lines of code.
 D4M was initially developed in MATLAB by Dr Jeremy Kepner and his team at Lincoln Laboratory. 
