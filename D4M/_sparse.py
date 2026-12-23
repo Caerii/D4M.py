@@ -91,6 +91,7 @@ def from_coo(row: np.ndarray,
     """
     if selected_splinalg_library == "python-graphblas":
         shape = (None, None) if shape is None else shape
+        row, col = _to_indices(row), _to_indices(col)
         sparse_mat = gb.Matrix.from_coo(row, col, val, nrows=shape[0], ncols=shape[1], dtype=dtype)
     elif selected_splinalg_library == "scipy.sparse":
         sparse_mat = scisparse.coo_array((val, (row, col)), shape=shape, dtype=dtype)
@@ -553,6 +554,8 @@ def get_coo_params(sparse_mat: Sparse_Matrix) \
         -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     if selected_splinalg_library == "python-graphblas":
         row, col, data = sparse_mat.to_coo()
+        # GraphBLAS uses uint64, and numpy turns a mix of uint64 and int64 into float64
+        row, col = row.astype(np.int64), col.astype(np.int64)
     elif selected_splinalg_library == "scipy.sparse":
         # check if already in coo format and if not make a copy in coo format
         sparse_mat_coo = coo_canonicalize(sparse_mat, copy=True)
@@ -593,11 +596,17 @@ def get_csc_params(sparse_mat: Sparse_Matrix) -> Tuple[np.ndarray, np.ndarray, n
     return data, indices, indptr
 
 
+def _to_indices(selection: Union[list, np.array]) -> np.ndarray:
+    """Turn a selection of rows or columns into integers, also if it is Boolean or empty."""
+    selection = np.asarray(selection)
+    if selection.dtype == bool:
+        return np.flatnonzero(selection)
+    return selection.astype(np.int64) if len(selection) == 0 else selection
+
+
 def getitem_rows(sparse_mat: Sparse_Matrix, sub_row: Union[list, np.array]) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
-        sub_row = np.asarray(sub_row)
-        if sub_row.dtype == bool:
-            sub_row = np.flatnonzero(sub_row)
+        sub_row = _to_indices(sub_row)
         sparse_mat_sub = sparse_mat[sub_row, :].new()
     elif selected_splinalg_library == "scipy.sparse":
         if sparse_mat.format == "csr":
@@ -613,9 +622,7 @@ def getitem_rows(sparse_mat: Sparse_Matrix, sub_row: Union[list, np.array]) -> S
 
 def getitem_cols(sparse_mat: Sparse_Matrix, sub_col: Union[list, np.array]) -> Sparse_Matrix:
     if selected_splinalg_library == "python-graphblas":
-        sub_col = np.asarray(sub_col)
-        if sub_col.dtype == bool:
-            sub_col = np.flatnonzero(sub_col)
+        sub_col = _to_indices(sub_col)
         sparse_mat_sub = sparse_mat[:, sub_col].new()
     elif selected_splinalg_library == "scipy.sparse":
         if sparse_mat.format == "csc":
