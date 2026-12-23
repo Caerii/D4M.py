@@ -794,9 +794,9 @@ def update_data(sparse_mat: Sparse_Matrix, new_data: np.array) -> Sparse_Matrix:
             library might take care of that itself)
     """
     if selected_splinalg_library == "python-graphblas":
-        data, row, col = get_coo_params(sparse_mat)
+        row, col, data = get_coo_params(sparse_mat)
         assert np.size(data) == np.size(new_data)
-        sparse_mat_out = gb.Matrix.from_coo(row, col, values=data)
+        sparse_mat_out = from_coo(row, col, new_data, shape=get_shape(sparse_mat))
     elif selected_splinalg_library == "scipy.sparse":
         sparse_mat_format = sparse_mat.format
         sparse_mat_out = coo_canonicalize(sparse_mat)

@@ -308,11 +308,9 @@ def test_getvalue_present_and_missing():
 
 def test_update_data():
     """Verify that replacing stored values preserves their positions and CSR format."""
-    if IS_GRAPHBLAS:
-        pytest.xfail("GraphBLAS update_data currently misorders COO values and indices")
-
     original = sparse.to_csr(matrix([[1, 0], [0, 2]]))
     actual = sparse.update_data(original, np.array([3, 4]))
 
     assert_matrix_equal(actual, [[3, 0], [0, 4]])
-    assert actual.format == "csr"
+    if IS_SCIPY:
+        assert actual.format == "csr"
