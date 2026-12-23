@@ -538,11 +538,7 @@ class Assoc:
             else:
                 A = self.deepcopy()
 
-            null_val_indices = [
-                index
-                for index in range(len(self.val))
-                if self.val[index] in Assoc.null_values
-            ]
+            null_val_indices = np.flatnonzero(~util.not_null(self.val)).tolist()
 
             # If there are no null values, immediately return original/copied associative array
             if len(null_val_indices) == 0:
@@ -598,6 +594,16 @@ class Assoc:
 
         return A
 
+    def _without_nulls(self) -> "Assoc":
+        """Same as self.dropzeros(copy=True) for use as an operand, i.e., self if there is nothing to remove. The result
+        must not be modified."""
+        if isinstance(self.val, float):
+            # There may also be more keys than rows or columns
+            has_nulls = _sparse.get_shape(self.adj) != self.size() or not _sparse.is_clean(self.adj)
+        else:
+            has_nulls = not util.not_null(self.val).all()
+        return self.dropzeros(copy=True) if has_nulls else self
+
     # Remove row/col indices that do not appear in the data
     def condense(self) -> "Assoc":
         """Remove items from self.row and self.col which do not correspond to values, according to self.adj.
@@ -631,14 +637,25 @@ class Assoc:
         return self
 
     @staticmethod
+    def _assemble(
+        row: np.ndarray, col: np.ndarray, val: Union[float, np.ndarray], adj: _sparse.Sparse_Matrix
+    ) -> "Assoc":
+        """Same as Assoc(row, col, val, adj, aggregate="unique"), but without making another copy of adj."""
+        if np.size(row) == 0 or np.size(col) == 0 or np.size(val) == 0:
+            return Assoc([], [], [])
+        A = Assoc.__new__(Assoc)
+        A.row, A.col, A.val, A.adj = row, col, val, _sparse.to_coo(adj, copy=False)
+        return A
+
+    @staticmethod
     def _condensed(row: np.ndarray, col: np.ndarray, adj: _sparse.Sparse_Matrix) -> "Assoc":
         """Numerical associative array with the given sorted keys and matrix (of any format), without empty rows or
         columns. The matrix must not be in use elsewhere."""
-        A = Assoc([], [], [])
-        if np.size(row) != 0 and np.size(col) != 0:
-            A.row, A.col, A.adj = row, col, adj
-            A.condense()
-        return A
+        if np.size(row) == 0 or np.size(col) == 0:
+            return Assoc([], [], [])
+        A = Assoc.__new__(Assoc)
+        A.row, A.col, A.val, A.adj = row, col, 1.0, adj
+        return A.condense()
 
     # extension of condense() which also removes unused values
     def deepcondense(self) -> "Assoc":
@@ -648,6 +665,22 @@ class Assoc:
             return self
         else:
             assert isinstance(self.val, np.ndarray)
+            canonical_adj = _sparse.coo_canonicalize(self.adj)
+            data = _sparse.get_data(canonical_adj)
+            if (
+                not _sparse.is_mislabeled(self.adj)
+                and util.is_plain(data, "i") and len(data) > 0 and data.min() >= 1 and data.max() <= len(self.val)
+                and util.strictly_sorted(self.val)
+            ):
+                used = np.zeros(len(self.val), dtype=bool)
+                used[data - 1] = True
+                if used.all():
+                    self.adj = canonical_adj
+                else:
+                    self.adj = _sparse.update_data(canonical_adj, np.cumsum(used)[data - 1].astype(data.dtype))
+                self.val = self.val[used]
+                return self
+
             used_values = set([self.val[datum - 1] for datum in _sparse.get_data(self.adj)])
             unused_indices = [
                 index
@@ -902,30 +935,17 @@ class Assoc:
         else:
             pass
 
-        enc_row, enc_col, enc_val = list(), list(), list()
         # Use self.adj to extract row, col, and val
         if ordering == 0:
             # use csr format parameters to order by row first, then column
             data, indices, indptr = _sparse.get_csr_params(self.adj)
-            lower_row_index = 0
-            for row_index in range(1, np.size(indptr)):
-                upper_row_index = indptr[row_index]
-                for val_index in range(lower_row_index, upper_row_index):
-                    enc_row.append(row_index-1)
-                    enc_col.append(indices[val_index])
-                    enc_val.append(data[val_index])
-                lower_row_index = upper_row_index
+            enc_row = np.repeat(np.arange(np.size(indptr) - 1), np.diff(indptr).astype(int))
+            enc_col, enc_val = indices, list(data)
         elif ordering == 1:
             # use csc format parameters to order by column first, then row
             data, indices, indptr = _sparse.get_csc_params(self.adj)
-            lower_col_index = 0
-            for col_index in range(1, np.size(indptr)):
-                upper_col_index = indptr[col_index]
-                for val_index in range(lower_col_index, upper_col_index):
-                    enc_row.append(indices[val_index])
-                    enc_col.append(col_index-1)
-                    enc_val.append(data[val_index])
-                lower_col_index = upper_col_index
+            enc_col = np.repeat(np.arange(np.size(indptr) - 1), np.diff(indptr).astype(int))
+            enc_row, enc_val = indices, list(data)
         else:
             # use coo format parameters to get /some/ order
             enc_row, enc_col, enc_val = _sparse.get_coo_params(self.adj)
@@ -938,7 +958,7 @@ class Assoc:
             val = enc_val
         else:
             assert isinstance(self.val, np.ndarray)
-            enc_val = [int(item - 1) for item in enc_val]
+            enc_val = (np.asarray(enc_val) - 1).astype(int)
             if np.size(enc_val) != 0:
                 val = self.val[enc_val]
             else:
@@ -959,11 +979,11 @@ class Assoc:
         row, col, val = self.find()
         adjacency_dict = dict()
 
-        for index in range(np.size(row)):
-            if row[index] not in adjacency_dict:
-                adjacency_dict[row[index]] = {col[index]: val[index]}
+        for row_key, col_key, value in zip(row, col, val):
+            if row_key not in adjacency_dict:
+                adjacency_dict[row_key] = {col_key: value}
             else:
-                adjacency_dict[row[index]][col[index]] = val[index]
+                adjacency_dict[row_key][col_key] = value
 
         return adjacency_dict
 
@@ -1350,12 +1370,11 @@ class Assoc:
 
     def copy(self) -> "Assoc":
         """Create a shallow copy of self."""
-        assoc_copy = Assoc(
+        assoc_copy = Assoc._assemble(
             cpy.copy(self.row),
             cpy.copy(self.col),
             cpy.copy(self.val),
             _sparse.copy(self.adj),
-            aggregate="unique",
         )
         return assoc_copy
 
@@ -1364,12 +1383,11 @@ class Assoc:
 
     def deepcopy(self) -> "Assoc":
         """Create a deep copy of self."""
-        assoc_deepcopy = Assoc(
+        assoc_deepcopy = Assoc._assemble(
             cpy.deepcopy(self.row),
             cpy.deepcopy(self.col),
             cpy.deepcopy(self.val),
-            cpy.deepcopy(self.adj),
-            aggregate="unique",
+            _sparse.copy(self.adj),
         )
         return assoc_deepcopy
 
@@ -1437,12 +1455,11 @@ class Assoc:
     def transpose(self, copy: bool = True) -> "Assoc":
         """Transpose array, switching self.row and self.col and transposing self.adj."""
         if copy:
-            transposed = Assoc(
+            transposed = Assoc._assemble(
                 cpy.copy(self.col),
                 cpy.copy(self.row),
                 cpy.copy(self.val),
                 _sparse.transpose(self.adj, copy=True),
-                aggregate="unique",
             )
         else:
             self.row, self.col = self.col, self.row
@@ -1527,10 +1544,11 @@ class Assoc:
         # If any of the values are strings, convert to logical
         # In this case, the adjacency array is the desired sparse matrix to sum over
         if not isinstance(self.val, float):
-            new_sparse = _sparse.copy(self.logical(copy=True).adj)
+            new_sparse = self.logical(copy=True).adj
         # Otherwise, build a new sparse matrix with actual (numerical) values
         else:
-            new_sparse = _sparse.copy(self.adj)
+            # Summing everything makes scipy.sparse reorder the entries in place
+            new_sparse = _sparse.copy(self.adj) if axis is None else self.adj
 
         # Sum as a sparse matrix over desired axis
         summed_sparse = _sparse.sparse_sum(new_sparse, axis)
@@ -1679,8 +1697,9 @@ class Assoc:
         self_trimmed = self[:, index_map_1]
         other_trimmed = other[index_map_2, :]
 
-        self_trimmed_adj = self_trimmed.adj
-        other_trimmed_adj = other_trimmed.adj
+        # Looking up single values needs CSR format, so convert only once
+        self_trimmed_adj = _sparse.to_csr(self_trimmed.adj, copy=False)
+        other_trimmed_adj = _sparse.to_csr(other_trimmed.adj, copy=False)
 
         _, self_csr_indices, self_csr_indptr = _sparse.get_csr_params(self_trimmed_adj)
         _, other_csc_indices, other_csc_indptr = _sparse.get_csc_params(other_trimmed_adj)
@@ -1885,12 +1904,13 @@ class Assoc:
                 non-numerical associative arrays, commutativity of (self, other) -> self * other is not
                 guaranteed.
         """
-        self_ = self.dropzeros(copy=True)
-        other_ = other.dropzeros(copy=True)
+        self_ = self._without_nulls()
+        other_ = other._without_nulls()
+        other_adj = other_.adj
 
         # Only multiply if both numerical, so logical() as appropriate
         if not (isinstance(self_.val, float) and isinstance(other_.val, float)):
-            other_ = other_.logical(copy=False)
+            other_adj = _sparse.logical(other_adj, copy=True)
             warnings.warn(
                 "If A or B are non-numerical, then A.multiply(B) returns the associative array with triples"
                 + "from A whose corresponding entries in B are non-null."
@@ -1904,19 +1924,15 @@ class Assoc:
             self_.col, other_.col, return_index=True
         )
 
-        self_sub = self_.adj.tocsr()[row_index_self, :][:, col_index_self]
-        other_sub = other_.adj.tocsr()[row_index_other, :][:, col_index_other]
-        multiplied_adj = self_sub.multiply(other_sub).tocoo()
+        self_sub = _sparse.extract(self_.adj, row_index_self, col_index_self).tocsr()
+        other_sub = _sparse.extract(other_adj, row_index_other, col_index_other).tocsr()
+        multiplied_adj = self_sub.multiply(other_sub)
 
-        if isinstance(self_.val, float) and isinstance(other_.val, float):
-            multiplied_val = 1.0
-        else:
-            multiplied_val = self_.val
-            multiplied_adj = multiplied_adj.astype(int)
+        # By now other is numerical in any case, so the result is numerical if self is
+        if isinstance(self_.val, float):
+            return Assoc._condensed(row_int, col_int, multiplied_adj)
 
-        multiplied = Assoc(
-            row_int, col_int, multiplied_val, multiplied_adj, aggregate="unique"
-        )
+        multiplied = Assoc._assemble(row_int, col_int, cpy.copy(self_.val), multiplied_adj.astype(int))
         multiplied.condense()
         multiplied.deepcondense()
 
@@ -2188,11 +2204,12 @@ class Assoc:
             chosen = np.array([sort_key(value, other) for value in self.val.tolist()], dtype=bool)
             chosen = chosen[adj_data - 1]
 
-        compared = Assoc([], [], [])
-        if chosen.any():
-            row, row_index = util.drop_unused(self.row, adj_row[chosen])
-            col, col_index = util.drop_unused(self.col, adj_col[chosen])
-            compared._set_grouped_triples(row, col, row_index, col_index, np.ones(len(row_index)))
+        if not chosen.any():
+            return Assoc([], [], [])
+        row, row_index = util.drop_unused(self.row, adj_row[chosen])
+        col, col_index = util.drop_unused(self.col, adj_col[chosen])
+        compared = Assoc.__new__(Assoc)
+        compared._set_grouped_triples(row, col, row_index, col_index, np.ones(len(row_index)))
         return compared
 
     def compare(

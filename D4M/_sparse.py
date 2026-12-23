@@ -725,6 +725,27 @@ def condense(sparse_mat: Sparse_Matrix) -> Tuple[Sparse_Matrix, np.ndarray, np.n
     return getitem_cols(sparse_mat_out, good_cols), good_rows, good_cols
 
 
+def is_clean(sparse_mat: Sparse_Matrix) -> bool:
+    """
+    Check whether a sparse matrix certainly has no explicit zeros, repeated entries, or empty rows and columns.
+    """
+    if selected_splinalg_library != "scipy.sparse" or sparse_mat.format != "coo" or not sparse_mat.data.all():
+        return False
+    row, col = sparse_mat.row, sparse_mat.col
+    for size, indices in zip(sparse_mat.shape, (row, col)):
+        used = np.zeros(size, dtype=bool)
+        used[indices] = True
+        if not used.all():
+            return False
+    if is_canonical(sparse_mat):
+        return True
+    if sparse_mat.has_canonical_format:
+        return False  # The label is wrong
+    # Otherwise only recognize the order in which condense leaves the entries
+    later_row = (col[1:] == col[:-1]) & (row[1:] > row[:-1])
+    return bool(np.all((col[1:] > col[:-1]) | later_row))
+
+
 def reindex(sparse_mat: Sparse_Matrix, row_index: np.ndarray, col_index: np.ndarray, shape: Tuple[int, int],
             dtype: Optional[Union[np.dtype, type[float], type[int]]] = None) -> Sparse_Matrix:
     """

@@ -2973,6 +2973,26 @@ needs_scipy = pytest.mark.skipif(
 )
 
 
+@needs_scipy
+def test_multiply_numbers_by_strings_keeps_decimals():
+    numbers = D4M.assoc.Assoc("r1,r2,", "c1,c2,", [0.5, 2.7])
+    strings = D4M.assoc.Assoc("r1,r2,", "c1,c2,", "x,y,")
+    with pytest.warns(UserWarning):
+        product = numbers * strings
+    assert product.triples() == [("r1", "c1", 0.5), ("r2", "c2", 2.7)]
+    with pytest.warns(UserWarning):
+        assert (strings * numbers).triples() == [("r1", "c1", "x"), ("r2", "c2", "y")]
+
+
+@needs_scipy
+def test_multiply_infinity_by_strings():
+    numbers = D4M.assoc.Assoc("r1,r2,", "c1,c2,", [np.nan, np.inf])
+    strings = D4M.assoc.Assoc("r1,r2,", "c1,c2,", "x,y,")
+    with pytest.warns(UserWarning):
+        data = D4M._sparse.get_data((numbers * strings).adj)
+    assert np.isnan(data[0]) and np.isinf(data[1])
+
+
 def test_build_with_more_than_2_to_the_31_positions():
     # Positions row * 60000 + column do not fit into 32 bits, the default integer of numpy 1.x on Windows
     keys = np.arange(60000)
